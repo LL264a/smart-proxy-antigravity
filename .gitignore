@@ -1,0 +1,31 @@
+# Large binaries (ship via Releases, keep Git repo lightweight)
+backend/mihomo-google.exe
+backend/Country.mmdb
+backend/ASN.mmdb
+backend/geoip.dat
+backend/geosite.dat
+backend/smart-proxy-tray.exe
+runtime/
+dist/
+*.zip
+
+# Personal / runtime data (NEVER commit private configs or logs)
+backend/nodes.json
+backend/subscriptions.json
+backend/cf-config.json
+backend/geo-cache.json
+backend/cache.db
+backend/antigravity-path.txt
+backend/watchdog.lock
+backend/watchdog-state.json
+backend/tray-state.txt
+backend/task-*.xml
+backend/providers/
+backend/*.tmp.yaml
+plugin/smart-proxy/install-path.txt
+*.log
+*.spbak
+*.bak
+*.ico
+.DS_Store
+Thumbs.db

@@ -1,0 +1,346 @@
+﻿param([switch]$Force)
+$ErrorActionPreference = "SilentlyContinue"
+Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:NO_PROXY -ErrorAction SilentlyContinue
+
+$baseDir   = $PSScriptRoot
+if (-not $baseDir) { $baseDir = "D:\Clash-Google" }
+$logFile   = Join-Path $baseDir "cf-optimize.log"
+$nodesFile = Join-Path $baseDir "nodes.json"
+$cfgFile   = Join-Path $baseDir "config.yaml"
+$cfCfgFile = Join-Path $baseDir "cf-config.json"
+$mihomo    = Join-Path $baseDir "mihomo-google.exe"
+
+$createdNew = $false
+$mutex = New-Object System.Threading.Mutex($true, "Global\ClashGoogleCFOptimizeLock", [ref]$createdNew)
+if (-not $createdNew) {
+    Write-Output "已有优选任务正在运行，跳过本次重复执行"
+    exit 0
+}
+
+function Write-Log($msg) {
+    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    Add-Content -Path $logFile -Value "[$ts] $msg" -Encoding UTF8
+    $lines = @(Get-Content $logFile -Encoding UTF8)
+    if ($lines.Count -gt 300) {
+        $lines | Select-Object -Last 200 | Set-Content -Path $logFile -Encoding UTF8
+    }
+}
+
+function Run-RouterSsh($routerUser, $routerIp, $shScript, $timeoutSec = 90) {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($shScript -replace "`r`n", "`n"))
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo.FileName = "ssh"
+    $p.StartInfo.Arguments = "-o BatchMode=yes -o ConnectTimeout=5 ${routerUser}@${routerIp} sh -s"
+    $p.StartInfo.UseShellExecute = $false
+    $p.StartInfo.RedirectStandardInput = $true
+    $p.StartInfo.RedirectStandardOutput = $true
+    $p.StartInfo.RedirectStandardError = $true
+    $p.StartInfo.CreateNoWindow = $true
+    $p.Start() | Out-Null
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.Close()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($timeoutSec * 1000)) {
+        try { $p.Kill() } catch {}
+        return @{ Ok = $false; Out = ""; Err = "SSH timeout" }
+    }
+    return @{ Ok = ($p.ExitCode -eq 0); Out = $outTask.Result; Err = $errTask.Result }
+}
+
+function Is-AtHome($routerIp) {
+    if (-not $routerIp) { return $false }
+    $gw = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.IPv4DefaultGateway.NextHop -contains $routerIp }
+    return [bool]$gw
+}
+
+function Is-ValidCfIp($ip) {
+    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return $false }
+    if ($ip -match '^(10\.|127\.|192\.168\.|169\.254\.|198\.18\.|0\.|224\.|240\.)') { return $false }
+    return $true
+}
+
+try {
+    if (-not (Test-Path $nodesFile)) { throw "未找到 nodes.json，请先添加自建 CF 节点" }
+    $nodes = Get-Content $nodesFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $nodeArr = if ($nodes) { @($nodes) } else { @() }
+    if ($nodeArr.Count -eq 0) { throw "nodes.json 为空，请先添加自建 CF 节点" }
+
+    # Optional personal router & fixed-node protection config (stays local, never bundled in portable ZIP)
+    $cfCfg = $null
+    if (Test-Path $cfCfgFile) {
+        $cfCfg = Get-Content $cfCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+
+    $routerIp   = if ($cfCfg -and $cfCfg.routerIp) { [string]$cfCfg.routerIp } else { "" }
+    $routerUser = if ($cfCfg -and $cfCfg.routerUser) { [string]$cfCfg.routerUser } else { "root" }
+
+    # Locate fixed primary node to protect (NEVER modify it!)
+    $fixedNames = if ($cfCfg -and $cfCfg.fixedNodeNames) { @($cfCfg.fixedNodeNames) } else { @() }
+    $fixedNode = if ($fixedNames.Count -gt 0) { $nodeArr | Where-Object { $_.name -in $fixedNames } | Select-Object -First 1 } else { $null }
+    $fixedIp   = if ($fixedNode) { [string]$fixedNode.server } elseif ($cfCfg -and $cfCfg.fixedIp) { [string]$cfCfg.fixedIp } else { "" }
+
+    # Locate dynamic target node
+    $dynNames = if ($cfCfg -and $cfCfg.dynamicNodeNames) { @($cfCfg.dynamicNodeNames) } else { @() }
+    $dynNode = $null
+    if ($dynNames.Count -gt 0) {
+        $dynNode = $nodeArr | Where-Object { $_.name -in $dynNames } | Select-Object -First 1
+    }
+    if (-not $dynNode) {
+        $dynNode = $nodeArr | Where-Object {
+            ($_.name -match '动态|dynamic') -and ((-not $fixedNode) -or ($_.name -ne $fixedNode.name))
+        } | Select-Object -First 1
+    }
+    if (-not $dynNode) {
+        $dynNode = $nodeArr | Where-Object {
+            ($_.network -eq 'ws' -or $_.server -match 'cloudflare|182682|090227|^(104\.(1[6-9]|2[0-9]|3[01])|172\.(6[4-9]|7[01])|162\.159)\.') -and
+            ((-not $fixedNode) -or ($_.name -ne $fixedNode.name))
+        } | Select-Object -First 1
+    }
+    if (-not $dynNode) {
+        throw "未在 nodes.json 中找到可优选的动态 CF 节点（建议将动态节点命名为含「动态」字样）"
+    }
+
+    $sniHost = if ($cfCfg -and $cfCfg.sniHost) { [string]$cfCfg.sniHost } elseif ($dynNode.sni) { [string]$dynNode.sni } elseif ($dynNode.wsHost) { [string]$dynNode.wsHost } else { "speed.cloudflare.com" }
+    $dynPort = if ($dynNode.port) { [int]$dynNode.port } else { 2053 }
+    $currentDyn = [string]$dynNode.server
+    $atHome = Is-AtHome $routerIp
+
+    # Build candidate pool EXCLUDING fixed primary IP ($fixedIp)
+    $candSet = New-Object System.Collections.Generic.List[string]
+    if ((Is-ValidCfIp $currentDyn) -and ($currentDyn -ne $fixedIp)) { $candSet.Add($currentDyn) }
+
+    $domains = @(
+        "cloudflare.182682.xyz",
+        "cf.090227.xyz",
+        "icook.hk",
+        "visa.cn",
+        "shopify.com",
+        "www.csgo.com",
+        "time.is"
+    )
+    foreach ($d in $domains) {
+        $recs = Resolve-DnsName $d -Type A -Server 223.5.5.5 -ErrorAction SilentlyContinue |
+            Where-Object { $_.QueryType -eq 'A' } | Select-Object -ExpandProperty IPAddress
+        foreach ($ip in $recs) {
+            if ((Is-ValidCfIp $ip) -and ($ip -ne $fixedIp) -and (-not $candSet.Contains($ip))) {
+                $candSet.Add($ip)
+            }
+        }
+    }
+    foreach ($ip in @("104.26.3.252", "172.67.75.50", "104.16.132.229", "104.17.2.81", "104.18.2.161", "162.159.135.42", "172.64.155.209")) {
+        if (($ip -ne $fixedIp) -and (-not $candSet.Contains($ip))) { $candSet.Add($ip) }
+    }
+    $candidates = @($candSet | Select-Object -First 24)
+    Write-Log "开始优选 $($dynNode.name) | 环境=$(if($atHome){'路由器WAN直测'}else{'本机直测'}) | 保护固定主力=$(if($fixedIp){$fixedIp}else{'无'}) | 当前=$currentDyn | 候选数=$($candidates.Count)"
+
+    $results = @()
+    $curIpForTest = if (Is-ValidCfIp $currentDyn) { $currentDyn } else { "" }
+
+    if ($atHome) {
+        $ipListStr = ($candidates -join " ")
+        $remoteSh = @'
+IPS="__IPS__"
+CUR="__CUR__"
+SNI="__SNI__"
+PORT="__PORT__"
+
+TMP_P1=/tmp/cf_p1.txt
+: > "$TMP_P1"
+for ip in $IPS; do
+  ms=$(curl -sk -o /dev/null --connect-timeout 2 -m 3 --resolve "${SNI}:${PORT}:${ip}" -w "%{http_code} %{time_connect}" "https://${SNI}:${PORT}/" 2>/dev/null)
+  code=$(echo "$ms" | awk '{print $1}')
+  tc=$(echo "$ms" | awk '{print $2}')
+  if [ "$code" != "000" ] && [ -n "$tc" ]; then
+    ms_int=$(awk -v t="$tc" 'BEGIN{printf "%d", t*1000}')
+    echo "$ms_int $ip" >> "$TMP_P1"
+  fi
+done
+
+TOP=$(sort -n "$TMP_P1" | head -n 5 | awk '{print $2}')
+TEST_LIST=$(printf "%s\n%s\n" "$CUR" "$TOP" | awk 'NF && !seen[$0]++')
+
+for ip in $TEST_LIST; do
+  lat=$(awk -v target="$ip" '$2==target {print $1; exit}' "$TMP_P1")
+  [ -z "$lat" ] && lat=9999
+  sp=$(curl -s -o /dev/null --connect-timeout 3 -m 4 --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null)
+  sc=$(echo "$sp" | awk '{print $1}')
+  bps=$(echo "$sp" | awk '{print $2}')
+  sz=$(echo "$sp" | awk '{print $3}')
+  mbs=$(awk -v b="${bps:-0}" 'BEGIN{printf "%.2f", b/1048576}')
+  echo "RES|${ip}|${lat}|${mbs}|${sc}|${sz}"
+done
+rm -f "$TMP_P1"
+'@
+        $remoteSh = $remoteSh.Replace('__IPS__', $ipListStr).Replace('__CUR__', $curIpForTest).Replace('__SNI__', $sniHost).Replace('__PORT__', [string]$dynPort)
+        $sshRes = Run-RouterSsh $routerUser $routerIp $remoteSh 100
+        if (-not $sshRes.Ok -and -not $sshRes.Out) {
+            throw "SSH连接路由器测速失败: $($sshRes.Err)"
+        }
+        foreach ($line in ($sshRes.Out -split "`r?`n")) {
+            if ($line -match '^RES\|([^|]+)\|(\d+)\|([\d.]+)\|(\d+)\|(\d+)') {
+                $results += [pscustomobject]@{
+                    IP      = $Matches[1]
+                    PingMs  = [int]$Matches[2]
+                    SpeedMB = [double]$Matches[3]
+                    Http    = [int]$Matches[4]
+                    Bytes   = [long]$Matches[5]
+                }
+            }
+        }
+    } else {
+        $p1 = @()
+        foreach ($ip in $candidates) {
+            $out = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 2 --max-time 3 --resolve "${sniHost}:${dynPort}:${ip}" -w "%{http_code} %{time_connect}" "https://${sniHost}:${dynPort}/"
+            $pts = $out -split " "
+            if ($pts.Count -ge 2 -and $pts[0] -ne "000") {
+                $p1 += [pscustomobject]@{ IP = $ip; PingMs = [int]([double]$pts[1] * 1000) }
+            }
+        }
+        $topIps = @($p1 | Sort-Object PingMs | Select-Object -First 5 -ExpandProperty IP)
+        if ($curIpForTest -and ($topIps -notcontains $curIpForTest)) { $topIps = @($curIpForTest) + $topIps }
+        foreach ($ip in ($topIps | Select-Object -Unique)) {
+            $latObj = $p1 | Where-Object { $_.IP -eq $ip } | Select-Object -First 1
+            $lat = if ($latObj) { $latObj.PingMs } else { 9999 }
+            $sp = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 3 --max-time 5 --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=15000000"
+            $pts = $sp -split " "
+            $sc = if ($pts.Count -ge 1) { [int]$pts[0] } else { 0 }
+            $bps = if ($pts.Count -ge 2) { [double]$pts[1] } else { 0 }
+            $sz = if ($pts.Count -ge 3) { [long]$pts[2] } else { 0 }
+            $results += [pscustomobject]@{
+                IP      = $ip
+                PingMs  = $lat
+                SpeedMB = [math]::Round($bps / 1048576, 2)
+                Http    = $sc
+                Bytes   = $sz
+            }
+        }
+    }
+
+    $valid = @($results | Where-Object { $_.PingMs -lt 800 -and $_.Http -eq 200 -and $_.SpeedMB -gt 0.2 })
+    if ($valid.Count -eq 0) {
+        Write-Log "本轮未测出可用动态优选IP，保持 $($dynNode.name) [$currentDyn]"
+        Write-Output "未测出有效优选IP，保持当前 [$currentDyn]"
+        exit 0
+    }
+
+    $ranked = @($valid | Sort-Object -Property @{Expression={ $_.SpeedMB - ($_.PingMs / 250.0) }; Descending=$true})
+    $best = $ranked[0]
+    $curStat  = if ($curIpForTest) { $results | Where-Object { $_.IP -eq $curIpForTest } | Select-Object -First 1 } else { $null }
+    $curSpeed = if ($curStat) { $curStat.SpeedMB } else { 0.0 }
+    $curPing  = if ($curStat) { $curStat.PingMs } else { 9999 }
+
+    $summaryLines = $ranked | ForEach-Object {
+        $mark = if ($_.IP -eq $curIpForTest) { "(当前动态)" } elseif ($_.IP -eq $best.IP) { "(动态冠军)" } else { "" }
+        "  $($_.IP.PadRight(16)) | ${dynPort}延迟=$($_.PingMs)ms | 下载=$($_.SpeedMB) MB/s $mark"
+    }
+    Write-Log ("$($dynNode.name) 测速排行:`n" + ($summaryLines -join "`n"))
+
+    $shouldSwitch = $false
+    $reason = ""
+    if (-not $curIpForTest) {
+        $shouldSwitch = $true
+        $reason = "替换原公共域名($currentDyn)为实测最快独立IP"
+    } elseif ($Force -and $best.IP -ne $curIpForTest) {
+        $shouldSwitch = $true
+        $reason = "手动强制切换至动态冠军IP"
+    } elseif ($curPing -ge 800 -or $curSpeed -le 0.2) {
+        $shouldSwitch = $true
+        $reason = "当前动态IP异常/失效(${curPing}ms, ${curSpeed} MB/s)"
+    } elseif ($best.IP -ne $curIpForTest) {
+        if ($best.SpeedMB -ge ($curSpeed * 1.25) -and $best.PingMs -le ($curPing + 40)) {
+            $shouldSwitch = $true
+            $reason = "速度提升>=25% (${curSpeed} -> $($best.SpeedMB) MB/s)"
+        } elseif (($curPing - $best.PingMs) -ge 30 -and $best.SpeedMB -ge ($curSpeed * 0.9)) {
+            $shouldSwitch = $true
+            $reason = "延迟降低>=30ms (${curPing}ms -> $($best.PingMs)ms)"
+        }
+    }
+
+    $targetIp = if ($shouldSwitch) { $best.IP } else { $curIpForTest }
+
+    if ($atHome -and (Is-ValidCfIp $targetIp)) {
+        $pushSh = @'
+set -e
+NEW_IP="__NEW_IP__"
+FIXED_IP="__FIXED_IP__"
+LFILE="/etc/openclash/custom/openclash_custom_localnetwork_ipv4.list"
+
+if [ -f "$LFILE" ]; then
+  PREV_DYN=$(grep "# auto-cf-dynamic" "$LFILE" | awk '{print $1}' | cut -d/ -f1 | head -n 1)
+  if [ -n "$PREV_DYN" ] && [ "$PREV_DYN" != "$NEW_IP" ] && [ "$PREV_DYN" != "$FIXED_IP" ]; then
+    nft delete element inet fw4 localnetwork "{ ${PREV_DYN} }" 2>/dev/null || true
+  fi
+fi
+
+nft add element inet fw4 localnetwork "{ ${NEW_IP} }" 2>/dev/null || true
+
+if [ -f "$LFILE" ]; then
+  grep -v -E "# auto-cf-(best|dynamic)" "$LFILE" > "${LFILE}.tmp"
+  if ! grep -q "^${NEW_IP}/32" "${LFILE}.tmp"; then
+    echo "${NEW_IP}/32  # auto-cf-dynamic" >> "${LFILE}.tmp"
+  fi
+  mv -f "${LFILE}.tmp" "$LFILE"
+fi
+echo "ROUTER_DYN_SYNC_OK:$NEW_IP (FIXED_UNTOUCHED:$FIXED_IP)"
+'@
+        $pushSh = $pushSh.Replace('__NEW_IP__', $targetIp).Replace('__FIXED_IP__', $fixedIp)
+        $pushRes = Run-RouterSsh $routerUser $routerIp $pushSh 20
+        Write-Log "路由器动态槽位热放行: $($pushRes.Out.Trim())"
+    }
+
+    if ($shouldSwitch) {
+        $dynNode.server = $targetIp
+        $nodesJson = ($nodes | ConvertTo-Json -Depth 10)
+        [System.IO.File]::WriteAllText($nodesFile, $nodesJson, (New-Object System.Text.UTF8Encoding($false)))
+
+        $cfgText = [System.IO.File]::ReadAllText($cfgFile, [System.Text.Encoding]::UTF8)
+        $dynNameEsc = [regex]::Escape([string]$dynNode.name)
+        $pattern = "(?ms)(-\s*name:\s*`"$dynNameEsc`"\s*\r?\n\s*type:\s*\w+\s*\r?\n\s*server:\s*)([^\r\n]+)"
+        $newCfgText = [regex]::Replace($cfgText, $pattern, "`${1}$targetIp", 1)
+        if ($newCfgText -eq $cfgText) {
+            throw "未在 config.yaml 中匹配到 $($dynNode.name) 节点块"
+        }
+
+        $tmpCfg = Join-Path $baseDir "config.cfopt.tmp.yaml"
+        [System.IO.File]::WriteAllText($tmpCfg, $newCfgText, (New-Object System.Text.UTF8Encoding($false)))
+        & $mihomo -t -d $baseDir -f $tmpCfg | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            [System.IO.File]::WriteAllText($cfgFile, $newCfgText, (New-Object System.Text.UTF8Encoding($false)))
+            $reloadBody = (@{ path = $cfgFile } | ConvertTo-Json -Compress)
+            $reloadBytes = [System.Text.Encoding]::UTF8.GetBytes($reloadBody)
+            Invoke-RestMethod -Method Put "http://127.0.0.1:19090/configs?force=true" -ContentType "application/json; charset=utf-8" -Body $reloadBytes -TimeoutSec 6 | Out-Null
+            # Auto-sync Clash Verge bypass rules if standalone console (19091) is online
+            try {
+                Invoke-RestMethod -Method Post "http://127.0.0.1:19091/api/clash-verge-sync" -ContentType "application/json; charset=utf-8" -Body "{}" -TimeoutSec 3 | Out-Null
+            } catch {}
+            Write-Log "已无感更新 $($dynNode.name): [$currentDyn] -> [$targetIp] ($reason)"
+        } else {
+            Write-Log "新配置校验失败，保留原动态节点 [$currentDyn]"
+        }
+        Remove-Item $tmpCfg -ErrorAction SilentlyContinue
+    } else {
+        Write-Log "$($dynNode.name) [$curIpForTest] (${curPing}ms, ${curSpeed} MB/s) 表现优秀，保持不变"
+    }
+
+    $outObj = [pscustomobject]@{
+        ok          = $true
+        atHome      = $atHome
+        targetNode  = [string]$dynNode.name
+        fixedIp     = $fixedIp
+        switched    = $shouldSwitch
+        previousIp  = $currentDyn
+        activeIp    = $targetIp
+        reason      = if ($shouldSwitch) { $reason } else { "当前动态IP已是最优或未超防抖阈值，保持不变" }
+        bestIp      = $best.IP
+        bestPingMs  = $best.PingMs
+        bestSpeedMB = $best.SpeedMB
+        curPingMs   = $curPing
+        curSpeedMB  = $curSpeed
+        topList     = @($ranked | Select-Object -First 5 IP, PingMs, SpeedMB)
+    }
+    Write-Output ($outObj | ConvertTo-Json -Depth 5 -Compress)
+} finally {
+    if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
+}

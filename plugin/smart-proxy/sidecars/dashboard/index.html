@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>独立代理通道 v2.0</title>
+  <script src="/preload.js"></script>
+  <style>
+    html[data-theme="light"] {
+      --sp-bg: #f6f8fa;
+      --sp-card: #ffffff;
+      --sp-subtle: #f1f5f9;
+      --sp-hover: #e2e8f0;
+      --sp-border: #cbd5e1;
+      --sp-fg: #0f172a;
+      --sp-fg2: #334155;
+      --sp-muted: #475569;
+      --sp-log-bg: #f1f5f9;
+      --sp-log-fg: #1e293b;
+      --sp-primary: #1a73e8;
+      --sp-primary-bg: #e8f0fe;
+    }
+    html[data-theme="dark"] {
+      --sp-bg: #0f172a;
+      --sp-card: #1e293b;
+      --sp-subtle: #0f172a;
+      --sp-hover: #334155;
+      --sp-border: #334155;
+      --sp-fg: #f8fafc;
+      --sp-fg2: #cbd5e1;
+      --sp-muted: #94a3b8;
+      --sp-log-bg: #0b1120;
+      --sp-log-fg: #e2e8f0;
+      --sp-primary: #3b82f6;
+      --sp-primary-bg: rgba(59, 130, 246, 0.2);
+    }
+    :root {
+      --green: #15803d;
+      --green-bg: rgba(22, 163, 74, 0.16);
+      --amber: #b45309;
+      --amber-bg: rgba(217, 119, 6, 0.16);
+      --red: #b91c1c;
+      --red-bg: rgba(220, 38, 38, 0.15);
+    }
+    html[data-theme="dark"] {
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 !important;
+      padding: 12px !important;
+      background: var(--sp-bg) !important;
+      color: var(--sp-fg) !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 11px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .title-group { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 15px; color: var(--sp-fg); flex-wrap: wrap; }
+    .ver-badge {
+      font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+      background: var(--sp-primary-bg); color: var(--sp-primary);
+    }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+    }
+    .status-on { background: var(--green-bg); color: var(--green); }
+    .status-off { background: var(--red-bg); color: var(--red); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .status-on .dot { animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    .banner {
+      padding: 9px 12px; border-radius: 10px; font-size: 12px; font-weight: 600;
+      border: 1px solid rgba(217, 119, 6, 0.4); background: var(--amber-bg); color: var(--amber);
+    }
+
+    .card {
+      background: var(--sp-card);
+      border: 1px solid var(--sp-border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+    }
+    .hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .region-row { display: flex; align-items: center; gap: 10px; }
+    .flag-box {
+      width: 38px; height: 28px; border-radius: 5px; overflow: hidden;
+      display: flex; align-items: center; justify-content: center;
+      border: 1px solid var(--sp-border); flex-shrink: 0; background: #1e293b; color: #fff; font-weight: 700; font-size: 12px;
+    }
+    .region-main { font-size: 15.5px; font-weight: 700; color: var(--sp-fg); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .region-sub { font-size: 11.5px; color: var(--sp-fg2); margin-top: 2px; font-family: Consolas, ui-monospace, monospace; }
+
+    .delay-badge {
+      padding: 3px 9px; border-radius: 7px; font-weight: 700; font-size: 12.5px;
+      font-family: Consolas, ui-monospace, monospace; white-space: nowrap;
+    }
+    .delay-fast { background: var(--green-bg); color: var(--green); }
+    .delay-mid { background: var(--amber-bg); color: var(--amber); }
+    .delay-slow { background: var(--red-bg); color: var(--red); }
+    .delay-none { background: var(--sp-subtle); color: var(--sp-muted); }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      padding-top: 9px; border-top: 1px solid var(--sp-border);
+    }
+    .metric-item { display: flex; flex-direction: column; gap: 2px; }
+    .metric-label { font-size: 11px; color: var(--sp-muted); font-weight: 600; }
+    .metric-val { font-size: 12.5px; font-weight: 700; color: var(--sp-fg); font-family: Consolas, ui-monospace, monospace; }
+
+    .sec-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 13px; color: var(--sp-fg); flex-wrap: wrap; }
+
+    .mode-switch {
+      display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 6px;
+      background: var(--sp-subtle); padding: 4px; border-radius: 8px; border: 1px solid var(--sp-border);
+    }
+    .mode-btn {
+      border: none; background: transparent; color: var(--sp-fg2); padding: 6px 8px;
+      border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .mode-btn.active { background: var(--sp-primary); color: #fff; }
+
+    .node-list { display: flex; flex-direction: column; gap: 6px; }
+    .node-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--sp-border);
+      background: var(--sp-subtle); cursor: pointer; transition: all 0.12s;
+    }
+    .node-item:hover { background: var(--sp-hover); }
+    .node-item.active { border-color: var(--sp-primary); background: var(--sp-primary-bg); }
+    .node-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .radio {
+      width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--sp-muted);
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .node-item.active .radio { border-color: var(--sp-primary); }
+    .node-item.active .radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--sp-primary); }
+    .mini-flag {
+      width: 24px; height: 17px; border-radius: 3px; overflow: hidden; flex-shrink: 0;
+      border: 1px solid var(--sp-border); display: flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 700; background: #334155; color: #fff;
+    }
+    .node-info { min-width: 0; }
+    .node-title { font-weight: 700; font-size: 12.5px; color: var(--sp-fg); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .node-region-tag {
+      font-size: 11px; padding: 1px 6px; border-radius: 4px;
+      background: var(--sp-card); border: 1px solid var(--sp-border); color: var(--sp-fg2); font-weight: 600;
+    }
+    .node-addr { font-size: 11px; color: var(--sp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .node-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+    .sub-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sub-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 8px; border: 1px solid var(--sp-border);
+      background: var(--sp-subtle); color: var(--sp-fg); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .sub-pill.active { border-color: var(--sp-primary); background: var(--sp-primary-bg); color: var(--sp-primary); }
+
+    .fb-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-radius: 8px; border: 1px dashed var(--sp-border);
+      background: var(--sp-subtle); font-size: 12px; color: var(--sp-fg2); cursor: pointer;
+    }
+    .fb-banner.active { border-style: solid; border-color: var(--sp-primary); background: var(--sp-primary-bg); }
+
+    .sub-drawer {
+      max-height: 210px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
+      padding: 6px; border-radius: 8px; background: var(--sp-subtle); border: 1px solid var(--sp-border);
+    }
+    .sub-node-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 6px 8px; border-radius: 6px; background: var(--sp-card); border: 1px solid var(--sp-border);
+      cursor: pointer;
+    }
+    .sub-node-row:hover { background: var(--sp-hover); }
+    .sub-node-row.active { border-color: var(--sp-primary); background: var(--sp-primary-bg); }
+
+    .btn {
+      border: 1px solid var(--sp-border); background: var(--sp-card); color: var(--sp-fg);
+      padding: 5px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    }
+    .btn:hover { background: var(--sp-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--sp-primary); color: #fff; border-color: var(--sp-primary); }
+    .btn-primary:hover { opacity: 0.92; background: var(--sp-primary); }
+    .btn-sm { padding: 2px 7px; font-size: 11px; border-radius: 5px; }
+    .btn-auto-on { background: var(--green-bg); color: var(--green); border-color: rgba(22, 163, 74, 0.35); }
+    .btn-auto-on:hover { background: var(--green-bg); opacity: 0.9; }
+    .btn-warn { background: var(--amber-bg); color: var(--amber); border-color: rgba(217, 119, 6, 0.4); }
+    .btn-danger { color: var(--red); border-color: rgba(220,38,38,0.35); }
+    .btn-icon { padding: 2px 6px; font-size: 11px; color: var(--sp-muted); border: none; background: transparent; cursor: pointer; border-radius: 4px; }
+    .btn-icon:hover { color: var(--red); background: var(--red-bg); }
+
+    .add-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .input {
+      flex: 1; min-width: 120px; padding: 6px 9px; border-radius: 7px;
+      border: 1px solid var(--sp-border); background: var(--sp-subtle); color: var(--sp-fg);
+      font-size: 12px; font-family: Consolas, ui-monospace, monospace;
+    }
+    .input::placeholder { color: var(--sp-muted); }
+    .input:focus { outline: 2px solid var(--sp-primary); border-color: transparent; background: var(--sp-card); }
+
+    .checks { display: flex; flex-wrap: wrap; gap: 6px; }
+    .check-chip {
+      font-size: 11.5px; padding: 3px 8px; border-radius: 6px; font-weight: 600;
+      background: var(--sp-subtle); color: var(--sp-fg2); border: 1px solid var(--sp-border);
+    }
+    .check-chip.ok { background: var(--green-bg); color: var(--green); border-color: rgba(22, 163, 74, 0.3); }
+    .check-chip.warn { background: var(--amber-bg); color: var(--amber); border-color: rgba(217, 119, 6, 0.35); }
+    .check-chip.bad { background: var(--red-bg); color: var(--red); border-color: rgba(220, 38, 38, 0.35); }
+
+    .diag-box {
+      padding: 8px 10px; border-radius: 8px; background: var(--sp-subtle);
+      border: 1px solid var(--sp-border); font-size: 11.5px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .diag-row { display: flex; justify-content: space-between; gap: 8px; font-family: Consolas, "Microsoft YaHei", monospace; }
+    .action-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .log-box {
+      font-family: Consolas, "Microsoft YaHei", ui-monospace, monospace;
+      font-size: 11.5px;
+      color: var(--sp-log-fg) !important;
+      background: var(--sp-log-bg) !important;
+      border: 1px solid var(--sp-border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      max-height: 150px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .log-line { color: var(--sp-log-fg) !important; word-break: break-all; }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      background: #0f172a; color: #ffffff; padding: 7px 14px; border-radius: 8px;
+      font-size: 12px; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.28);
+      opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; max-width: 92%;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="title-group">
+        <span>🛡️ 独立代理通道</span>
+        <span class="ver-badge">v2.0</span>
+        <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
+        <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button id="btn-theme" class="btn btn-sm hidden" onclick="toggleStandaloneTheme()" title="切换明暗主题">🌗</button>
+        <span id="run-pill" class="status-pill status-on"><span class="dot"></span><span id="run-text">检测中...</span></span>
+      </div>
+    </div>
+
+    <div id="bootstrap-banner" class="banner hidden"></div>
+
+    <!-- 当前生效出口卡片 -->
+    <div class="card">
+      <div class="hero-top">
+        <div class="region-row">
+          <div id="hero-flag" class="flag-box">--</div>
+          <div>
+            <div class="region-main">
+              <span id="hero-region">正在识别节点地区...</span>
+              <span id="hero-node-name" style="font-size:12px;font-weight:700;color:var(--sp-primary)"></span>
+            </div>
+            <div id="hero-ip" class="region-sub">--</div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
+          <div style="display:flex;align-items:center;gap:6px">
+            <span id="probe-time" style="font-size:10.5px;color:var(--sp-muted);font-family:Consolas,ui-monospace,monospace"></span>
+            <span id="hero-delay" class="delay-badge delay-none">-- ms</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end">
+            <button id="btn-probe" class="btn btn-sm btn-primary" onclick="doProbe(false)">⚡ 刷新延迟</button>
+            <button id="btn-cf-opt" class="btn btn-sm" onclick="doCfOptimize()" title="优选最快动态 CF IP（严格不动固定主力）">🎯 优选 CF</button>
+            <button id="btn-auto-probe" class="btn btn-sm btn-auto-on" onclick="toggleAutoProbe()" title="开启后每30秒自动刷新所有节点延迟">⏱ 自动: 30s</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric-item">
+          <span class="metric-label">实时速率</span>
+          <span id="m-speed" class="metric-val">↓ 0 KB/s</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">累计流量</span>
+          <span id="m-total" class="metric-val">0 MB</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-label">活跃连接</span>
+          <span id="m-conns" class="metric-val">0 条</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 板块一：自建专属节点 -->
+    <div class="card">
+      <div class="sec-header">
+        <span>🏠 自建专属节点</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span id="mode-hint" style="font-size:11px;font-weight:600;color:var(--sp-muted)">智能选优</span>
+          <button class="btn btn-sm js-probe-btn" onclick="doProbe(false)">⚡ 测速</button>
+        </div>
+      </div>
+      <div class="mode-switch">
+        <button id="mode-auto" class="mode-btn active" onclick="setAutoMode()">🤖 智能选优 + 60s 断流自动秒切</button>
+        <button id="mode-manual" class="mode-btn" onclick="hintManual()">🔒 手动锁定</button>
+      </div>
+
+      <div id="node-list" class="node-list"></div>
+
+      <div class="add-row">
+        <input id="uri-input" class="input" placeholder="粘贴 trojan:// 、vless:// 或 ss:// 添加自建节点..." />
+        <button id="btn-add" class="btn btn-primary" onclick="addNode()">+ 添加</button>
+      </div>
+    </div>
+
+    <!-- 板块二：独立订阅灾备池 -->
+    <div class="card">
+      <div class="sec-header">
+        <span>📡 独立订阅灾备池（已清洗：仅保留 🇺🇸美国 / 🇯🇵日本）</span>
+        <div style="display:flex;gap:5px">
+          <button class="btn btn-sm js-probe-btn" onclick="doProbe(false)">⚡ 测速</button>
+          <button class="btn btn-sm" onclick="refreshSub()">🔄 更新订阅</button>
+          <button id="btn-toggle-subnodes" class="btn btn-sm" onclick="toggleSubDrawer()">📂 查看美/日节点 (0)</button>
+        </div>
+      </div>
+
+      <div id="sub-pills" class="sub-pills"></div>
+      <div id="fb-banner" class="fb-banner hidden"></div>
+      <div id="sub-drawer" class="sub-drawer hidden"></div>
+
+      <div class="add-row">
+        <input id="sub-name" class="input" style="flex:0 0 105px" placeholder="订阅名称" />
+        <input id="sub-url" class="input" placeholder="粘贴订阅链接 https://... (自动过滤仅剩美/日)" />
+        <button id="btn-sub-add" class="btn btn-primary" onclick="addSub()">+ 添加订阅</button>
+      </div>
+    </div>
+
+    <!-- 板块三：P2 跨机加密迁移包 (.spbak) -->
+    <div class="card">
+      <div class="sec-header">
+        <span>📦 个人配置加密迁移（.spbak · AES-256-GCM）</span>
+        <span style="font-size:11px;font-weight:600;color:var(--sp-muted)">换电脑 10 秒全量还原</span>
+      </div>
+      <div class="add-row">
+        <input id="bak-pass" type="password" class="input" placeholder="输入加密/解密口令（至少 4 位）..." />
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--sp-fg2);cursor:pointer;white-space:nowrap">
+          <input id="bak-inc-cf" type="checkbox" />含路由配置
+        </label>
+        <button class="btn btn-primary" onclick="doExportBackup()">⬇️ 加密导出</button>
+        <button class="btn" onclick="triggerImportBackup()">⬆️ 导入还原</button>
+        <input id="bak-file-input" type="file" accept=".spbak,.json" class="hidden" onchange="handleImportFile(this)" />
+      </div>
+    </div>
+
+    <!-- 板块四：P0/P1/P2 自动化守护、体检、防冲突与日志 -->
+    <div class="card">
+      <div class="sec-header">
+        <span>🩺 自动化守护、通道体检与防冲突</span>
+        <span id="console-hint" style="font-size:11px;font-weight:600;color:var(--sp-muted);font-family:Consolas,monospace">http://127.0.0.1:19091</span>
+      </div>
+      <div id="sys-checks" class="checks"></div>
+      <div id="diag-box" class="diag-box hidden"></div>
+      <div class="action-grid">
+        <button id="btn-diag" class="btn btn-primary" onclick="runDiag()">🩺 全面体检</button>
+        <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
+        <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
+        <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
+        <button class="btn" onclick="svc('restart')">🔄 重启内核</button>
+        <button class="btn" onclick="svc('stop')">⏹ 停止内核</button>
+        <button class="btn btn-danger" onclick="if(confirm('确定停止独立代理并移除切网自检计划任务吗？')) svc('uninstall')">🗑 卸载服务</button>
+      </div>
+      <div id="log-box" class="log-box"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const isStandalone = Boolean(window.__SP_STANDALONE__ || !window.sidecar?.fetch);
+    let subDrawerOpen = true;
+    let isProbingUi = false;
+    const AUTO_PROBE_MS = 30000;
+    let autoProbeEnabled = localStorage.getItem('sp_auto_probe') !== '0';
+    let autoProbeTimer = null;
+
+    if (isStandalone) {
+      document.getElementById('standalone-tag').classList.remove('hidden');
+      document.getElementById('btn-theme').classList.remove('hidden');
+      const savedTheme = localStorage.getItem('sp_standalone_theme')
+        || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    }
+
+    function toggleStandaloneTheme() {
+      const cur = document.documentElement.getAttribute('data-theme') || 'light';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('sp_standalone_theme', next);
+    }
+
+    function updateAutoProbeBtn() {
+      const btn = document.getElementById('btn-auto-probe');
+      if (!btn) return;
+      btn.className = 'btn btn-sm ' + (autoProbeEnabled ? 'btn-auto-on' : '');
+      btn.textContent = autoProbeEnabled ? '⏱ 自动: 30s' : '⏱ 自动: 关';
+    }
+
+    function restartAutoProbeTimer() {
+      if (autoProbeTimer) { clearInterval(autoProbeTimer); autoProbeTimer = null; }
+      if (autoProbeEnabled) {
+        autoProbeTimer = setInterval(() => {
+          if (!document.hidden && !isProbingUi) doProbe(true);
+        }, AUTO_PROBE_MS);
+      }
+    }
+
+    function toggleAutoProbe() {
+      autoProbeEnabled = !autoProbeEnabled;
+      localStorage.setItem('sp_auto_probe', autoProbeEnabled ? '1' : '0');
+      updateAutoProbeBtn();
+      restartAutoProbeTimer();
+      showToast(autoProbeEnabled ? '已开启自动刷新延迟（每30秒）' : '已关闭自动刷新延迟');
+    }
+
+    function syncHostTheme() {
+      if (isStandalone) return;
+      const rawBg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
+      if (!rawBg) return;
+      const probe = document.createElement('div');
+      probe.style.color = rawBg;
+      document.body.appendChild(probe);
+      const rgb = getComputedStyle(probe).color;
+      document.body.removeChild(probe);
+      const m = rgb.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+      if (m) {
+        const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]));
+        document.documentElement.setAttribute('data-theme', lum < 128 ? 'dark' : 'light');
+      }
+    }
+    window.addEventListener('message', (e) => {
+      if (e.data?.type === 'theme-change') setTimeout(syncHostTheme, 20);
+    });
+    setTimeout(syncHostTheme, 50);
+
+    function renderFlagSvg(code) {
+      const c = (code || '').toUpperCase();
+      const svgs = {
+        US: '<svg viewBox="0 0 36 26" width="100%" height="100%"><rect width="36" height="26" fill="#B22234"/><path d="M0 3h36M0 7h36M0 11h36M0 15h36M0 19h36M0 23h36" stroke="#fff" stroke-width="2"/><rect width="16" height="14" fill="#3C3B6E"/></svg>',
+        JP: '<svg viewBox="0 0 36 26" width="100%" height="100%"><rect width="36" height="26" fill="#fff"/><circle cx="18" cy="13" r="7.2" fill="#BC002D"/></svg>',
+        DIRECT: '<svg viewBox="0 0 36 26" width="100%" height="100%"><rect width="36" height="26" fill="#0f766e"/><path d="M10 13h16M20 8l6 5-6 5" stroke="#fff" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      };
+      return svgs[c] || `<span>${c.slice(0, 2) || '🌐'}</span>`;
+    }
+
+    function delayClass(ms) {
+      if (!ms || ms <= 0) return 'delay-none';
+      if (ms < 260) return 'delay-fast';
+      if (ms < 600) return 'delay-mid';
+      return 'delay-slow';
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    async function apiCall(path, method = 'GET', body = null) {
+      const useSidecar = Boolean(window.sidecar?.fetch);
+      const fetcher = useSidecar ? window.sidecar.fetch : fetch;
+      const opts = { method };
+      if (!useSidecar && body !== null) {
+        opts.headers = { 'Content-Type': 'application/json' };
+      }
+      if (body !== null) opts.body = JSON.stringify(body);
+      const res = await fetcher(path, opts);
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function escapeJs(s) {
+      return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+    function toggleSubDrawer() {
+      subDrawerOpen = !subDrawerOpen;
+      document.getElementById('sub-drawer').classList.toggle('hidden', !subDrawerOpen);
+    }
+
+    function render(st) {
+      const pill = document.getElementById('run-pill');
+      const runText = document.getElementById('run-text');
+      pill.className = 'status-pill ' + (st.running ? 'status-on' : 'status-off');
+      runText.textContent = st.running ? '运行中' : '未启动';
+
+      const banner = document.getElementById('bootstrap-banner');
+      if (st.bootstrapMode === 'relay') {
+        banner.classList.remove('hidden');
+        banner.textContent = '🔄 首次零死锁接力模式：正临时借用本机已有代理让反重力顺利联网。粘贴你的节点、订阅，或在下方导入加密迁移包 (.spbak) 后将自动切换为完全隔离通道。';
+      } else if (st.bootstrapMode === 'empty') {
+        banner.classList.remove('hidden');
+        banner.textContent = '💡 当前尚未配置任何节点：已自动启用安全直通防死锁。请粘贴节点链接、订阅链接，或下方导入 .spbak 迁移包即可启用独立通道。';
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      const cfBtn = document.getElementById('btn-cf-opt');
+      if (cfBtn) cfBtn.classList.toggle('hidden', !st.hasCfOptScript);
+
+      const act = st.activeItem || {};
+      const geo = act.geo || {};
+      document.getElementById('hero-flag').innerHTML = renderFlagSvg(geo.countryCode);
+      const cityPart = geo.city ? ` · ${geo.city}` : '';
+      document.getElementById('hero-region').textContent = st.running
+        ? `${geo.countryCn || '识别中'}${cityPart}`
+        : '后台代理未启动';
+      document.getElementById('hero-node-name').textContent = act.name ? `[${act.name}]` : '';
+      document.getElementById('hero-ip').textContent = st.running
+        ? `出口: ${geo.ip || '--'}${geo.isp ? ' · ' + geo.isp : ''}`
+        : '点击下方「一键安装/修复」启动';
+
+      const hd = document.getElementById('hero-delay');
+      hd.className = 'delay-badge ' + delayClass(act.delay);
+      hd.textContent = act.delay ? `${act.delay} ms` : (st.probing ? '测速中...' : '-- ms');
+
+      const pt = document.getElementById('probe-time');
+      if (pt) {
+        if (st.probing || isProbingUi) {
+          pt.textContent = '测速中...';
+        } else if (st.lastProbeAt) {
+          const d = new Date(st.lastProbeAt);
+          pt.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+        } else {
+          pt.textContent = '';
+        }
+      }
+
+      document.getElementById('m-speed').textContent = `↓ ${st.traffic.downSpeedKB} KB/s · ↑ ${st.traffic.upSpeedKB} KB/s`;
+      document.getElementById('m-total').textContent = `↓ ${st.traffic.downTotalMB} MB / ↑ ${st.traffic.upTotalMB} MB`;
+      document.getElementById('m-conns').textContent = `${st.traffic.activeConns} 条`;
+
+      document.getElementById('mode-auto').classList.toggle('active', st.mode === 'auto');
+      document.getElementById('mode-manual').classList.toggle('active', st.mode === 'manual');
+      document.getElementById('mode-hint').textContent = st.mode === 'auto'
+        ? '西雅图/自建优先 → 订阅灾备（60s断流秒切）'
+        : `已锁定: ${String(st.lockedProxy || st.activeNow).replace(/^\[订阅\]\s*/, '')}`;
+
+      // Section 1: Pure custom nodes ONLY
+      const listEl = document.getElementById('node-list');
+      listEl.innerHTML = '';
+      const removableCount = (st.nodes || []).filter((x) => !x.isBuiltin).length;
+      (st.nodes || []).forEach((n) => {
+        const g = n.geo || {};
+        const row = document.createElement('div');
+        row.className = 'node-item' + (n.active ? ' active' : '');
+        row.onclick = () => selectNode(n.name);
+
+        const regionText = g.countryCn ? `${g.countryCn}${g.city && g.city !== n.server ? '·' + g.city : ''}` : '待识别';
+        const dCls = delayClass(n.delay);
+        const dTxt = n.delay ? `${n.delay} ms` : '--';
+        const canDel = !n.isBuiltin && (removableCount > 1 || (st.subs || []).some((s) => s.enabled));
+
+        row.innerHTML = `
+          <div class="node-left">
+            <div class="radio"></div>
+            <div class="mini-flag">${renderFlagSvg(g.countryCode)}</div>
+            <div class="node-info">
+              <div class="node-title">
+                <span>${escapeHtml(n.name)}</span>
+                <span class="node-region-tag">${escapeHtml(regionText)}</span>
+              </div>
+              <div class="node-addr">${escapeHtml(n.type)} · ${escapeHtml(n.server)}</div>
+            </div>
+          </div>
+          <div class="node-right">
+            <span class="delay-badge ${dCls}" style="font-size:11.5px;padding:2px 7px">${dTxt}</span>
+            ${canDel ? `<button class="btn-icon" title="删除自建节点" onclick="event.stopPropagation();deleteNode('${escapeJs(n.name)}')">✕</button>` : ''}
+          </div>
+        `;
+        listEl.appendChild(row);
+      });
+
+      // Section 2: Subscription Pool
+      const pillsEl = document.getElementById('sub-pills');
+      pillsEl.innerHTML = '';
+      (st.subs || []).forEach((s) => {
+        const p = document.createElement('div');
+        p.className = 'sub-pill' + (s.enabled ? ' active' : '');
+        p.onclick = () => switchSub(s.id);
+        p.innerHTML = `
+          <span>${s.enabled ? '●' : '○'} ${escapeHtml(s.name)}</span>
+          <button class="btn-icon" title="删除订阅" onclick="event.stopPropagation();deleteSub('${escapeJs(s.id)}','${escapeJs(s.name)}')">✕</button>
+        `;
+        pillsEl.appendChild(p);
+      });
+      if (!st.subs || !st.subs.length) {
+        pillsEl.innerHTML = '<span style="font-size:12px;color:var(--sp-muted)">暂未添加外部订阅</span>';
+      }
+
+      const fbEl = document.getElementById('fb-banner');
+      if (st.fallbackStatus) {
+        const fb = st.fallbackStatus;
+        fbEl.className = 'fb-banner' + (fb.active ? ' active' : '');
+        fbEl.onclick = () => selectNode(fb.name);
+        fbEl.innerHTML = `
+          <div style="display:flex;align-items:center;gap:7px">
+            <div class="mini-flag">${renderFlagSvg(fb.geo?.countryCode)}</div>
+            <span><b>🆘 自动灾备入口</b>（自建全挂时自动启用 · 当前最快：${escapeHtml(fb.currentPick || '待测速')}）</span>
+          </div>
+          <span class="delay-badge ${delayClass(fb.delay)}" style="font-size:11px;padding:1px 6px">${fb.delay ? fb.delay + ' ms' : '--'}</span>
+        `;
+      } else {
+        fbEl.className = 'fb-banner hidden';
+      }
+
+      const subNodes = st.subNodes || [];
+      document.getElementById('btn-toggle-subnodes').textContent = `${subDrawerOpen ? '📂 收起美/日节点' : '📂 查看美/日节点'} (${subNodes.length})`;
+      const drawer = document.getElementById('sub-drawer');
+      drawer.classList.toggle('hidden', !subDrawerOpen);
+      if (subDrawerOpen) {
+        drawer.innerHTML = subNodes.length ? subNodes.map((sn) => `
+          <div class="sub-node-row ${sn.active ? 'active' : ''}" onclick="selectNode('${escapeJs(sn.name)}')">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0">
+              <div class="mini-flag">${renderFlagSvg(sn.geo?.countryCode)}</div>
+              <span style="font-weight:600;font-size:12px;color:var(--sp-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(sn.displayName)}</span>
+            </div>
+            <span class="delay-badge ${delayClass(sn.delay)}" style="font-size:11px;padding:1px 6px">${sn.delay ? sn.delay + ' ms' : '--'}</span>
+          </div>
+        `).join('') : '<div style="font-size:12px;color:var(--sp-muted);padding:4px">当前订阅未匹配到美国/日本节点，可点「🔄 更新订阅」重试</div>';
+      }
+
+      // Section 4: System & Automation Chips
+      const sys = st.sys || {};
+      const wd = st.watchdog || {};
+      const cv = st.clashVerge || {};
+      const wdChip = wd.googleOk === true
+        ? `<span class="check-chip ok">🛡️ Watchdog守护正常 (${wd.googleMs || '--'}ms)</span>`
+        : wd.googleOk === false
+          ? `<span class="check-chip bad">⚠️ Watchdog探活异常</span>`
+          : `<span class="check-chip">🛡️ Watchdog待首次巡检</span>`;
+      const cvChip = !cv.installed
+        ? ''
+        : cv.synced
+          ? `<span class="check-chip ok">✅ Clash Verge防冲突已同步</span>`
+          : `<span class="check-chip warn">⚠️ Clash Verge待同步 (${cv.missingCount}项)</span>`;
+
+      document.getElementById('sys-checks').innerHTML = `
+        <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
+        <span class="check-chip ${sys.taskRegistered ? 'ok' : 'warn'}">${sys.taskRegistered ? '✅' : '⚠️'} 切网自愈触发器</span>
+        <span class="check-chip ${sys.agyHooked ? 'ok' : ''}">${sys.agyHooked ? '✅' : 'ℹ️'} 17897挂载</span>
+        ${wdChip}
+        ${cvChip}
+      `;
+
+      const cvBtn = document.getElementById('btn-cv-sync');
+      if (cvBtn) {
+        cvBtn.classList.toggle('hidden', !cv.installed);
+        cvBtn.className = 'btn ' + (!cv.synced ? 'btn-warn' : '');
+        cvBtn.textContent = cv.synced ? '⚡ 重同步 Clash Verge' : `⚡ 一键同步 Clash Verge (${cv.missingCount}项待更新)`;
+      }
+
+      if (st.consoleUrl) {
+        document.getElementById('console-hint').textContent = `独立页: ${st.consoleUrl}`;
+      }
+
+      const logEl = document.getElementById('log-box');
+      if (st.logs && st.logs.length) {
+        logEl.innerHTML = st.logs.map((l) => `<div class="log-line">${escapeHtml(l)}</div>`).join('');
+      } else {
+        logEl.innerHTML = '<div class="log-line">暂无自愈与切网日志</div>';
+      }
+    }
+
+    async function refresh() {
+      try { render(await apiCall('/api/status')); } catch (e) { console.error(e); }
+    }
+
+    async function doProbe(silent = false) {
+      if (isProbingUi) return;
+      isProbingUi = true;
+      const btn = document.getElementById('btn-probe');
+      const subBtns = document.querySelectorAll('.js-probe-btn');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 测速中...'; }
+      subBtns.forEach((b) => { b.disabled = true; b.textContent = '⏳...'; });
+      try {
+        render(await apiCall('/api/probe', 'POST', { forceGeo: false }));
+        if (!silent) showToast('所有节点延迟已刷新');
+      } catch (e) {
+        if (!silent) showToast('测速失败: ' + e.message);
+      } finally {
+        isProbingUi = false;
+        if (btn) { btn.disabled = false; btn.textContent = '⚡ 刷新延迟'; }
+        subBtns.forEach((b) => { b.disabled = false; b.textContent = '⚡ 测速'; });
+      }
+    }
+
+    async function doCfOptimize() {
+      const btn = document.getElementById('btn-cf-opt');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 优选中...'; }
+      showToast('正在优选动态 CF IP（约 20 秒，固定主力绝不改动）...');
+      try {
+        const res = await apiCall('/api/cf-optimize', 'POST', { force: false });
+        render(res);
+        const cf = res.cfResult;
+        if (cf) {
+          showToast(cf.switched
+            ? `已更新「${cf.targetNode}」为 ${cf.activeIp} (${cf.bestPingMs}ms · ${cf.bestSpeedMB} MB/s)！`
+            : `「${cf.targetNode}」当前 ${cf.activeIp} 已足够快 (${cf.curPingMs}ms · ${cf.curSpeedMB} MB/s)`);
+        } else {
+          showToast('CF 优选测速完成');
+        }
+      } catch (e) {
+        showToast('CF 优选失败: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🎯 优选 CF'; }
+      }
+    }
+
+    async function runDiag() {
+      const btn = document.getElementById('btn-diag');
+      const box = document.getElementById('diag-box');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 体检中...'; }
+      try {
+        const d = await apiCall('/api/diagnostics', 'GET');
+        box.classList.remove('hidden');
+        const lnkTxt = d.shortcuts?.ok
+          ? `✅ 已挂载 (${d.shortcuts.hookedCount}/${d.shortcuts.existingCount})`
+          : `⚠️ 异常/被更新覆盖 (${d.shortcuts?.hookedCount || 0}/${d.shortcuts?.existingCount || 0})，可点修复`;
+        const cvTxt = !d.clashVerge?.installed
+          ? '未安装'
+          : (d.clashVerge.synced ? `✅ 已同步 (TUN:${d.clashVerge.tunEnabled ? '开' : '关'})` : `⚠️ 缺 ${d.clashVerge.missingCount} 条放行`);
+        box.innerHTML = `
+          <div class="diag-row"><span>1. Google 204 实测连通</span><span>${d.google?.ok ? `✅ HTTP 204 (${d.google.ms}ms)` : `❌ 失败 (${d.google?.code || 'ERR'})`}</span></div>
+          <div class="diag-row"><span>2. 桌面/开始菜单快捷方式</span><span>${lnkTxt}</span></div>
+          <div class="diag-row"><span>3. 独立浏览器控制台 (19091)</span><span>${d.consoleUp ? '✅ 在线 ' + d.consoleUrl : '⚠️ 未监听'}</span></div>
+          <div class="diag-row"><span>4. 后台计划任务</span><span>AutoSwitch:${d.taskAutoSwitch ? '✅' : '⚠️'} · CFOptimize:${d.taskCfOptimize ? '✅' : '—'}</span></div>
+          <div class="diag-row"><span>5. Clash Verge 防冲突</span><span>${cvTxt}</span></div>
+          <div class="diag-row"><span>6. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
+          <div class="diag-row"><span>7. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
+        `;
+        showToast(d.google?.ok ? '通道全面体检完成：状态健康' : '体检完成：发现需关注项，请看明细');
+      } catch (e) {
+        showToast('体检失败: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🩺 全面体检'; }
+      }
+    }
+
+    async function doRepairShortcuts() {
+      try {
+        const res = await apiCall('/api/repair-shortcuts', 'POST', {});
+        render(res);
+        showToast(res.repairResult?.output || '桌面与开始菜单快捷方式已修复！');
+      } catch (e) {
+        showToast('修复失败: ' + e.message);
+      }
+    }
+
+    async function doSyncClashVerge() {
+      try {
+        const res = await apiCall('/api/clash-verge-sync', 'POST', {});
+        render(res);
+        showToast('已同步全部节点防冲突规则到 Clash Verge Script.js（请在 Clash Verge 重载配置生效）');
+      } catch (e) {
+        showToast('同步失败: ' + e.message);
+      }
+    }
+
+    async function doExportBackup() {
+      const pass = document.getElementById('bak-pass').value;
+      const incCf = document.getElementById('bak-inc-cf').checked;
+      if (!pass || pass.length < 4) return showToast('请先输入至少 4 位加密口令');
+      try {
+        const pkg = await apiCall('/api/backup-export', 'POST', { passphrase: pass, includeCfConfig: incCf });
+        const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const d = new Date();
+        const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `smart-proxy-backup-${stamp}.spbak`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`已导出加密迁移包（含 ${pkg.summary.nodeCount} 节点 + ${pkg.summary.subCount} 订阅）`);
+      } catch (e) {
+        showToast('导出失败: ' + e.message);
+      }
+    }
+
+    function triggerImportBackup() {
+      const pass = document.getElementById('bak-pass').value;
+      if (!pass) return showToast('请先在左侧输入解密口令，再选择 .spbak 文件');
+      const inp = document.getElementById('bak-file-input');
+      inp.value = '';
+      inp.click();
+    }
+
+    async function handleImportFile(inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      const pass = document.getElementById('bak-pass').value;
+      if (!pass) return showToast('请输入解密口令');
+      try {
+        const text = await file.text();
+        showToast('正在解密并还原节点配置...');
+        const res = await apiCall('/api/backup-import', 'POST', { backup: text, passphrase: pass });
+        render(res);
+        showToast(`迁移还原成功！已恢复 ${res.importResult.nodeCount} 个节点 + ${res.importResult.subCount} 个订阅`);
+      } catch (e) {
+        showToast('导入失败: ' + e.message);
+      }
+    }
+
+    async function setAutoMode() {
+      showToast('正在执行智能选优...');
+      try { render(await apiCall('/api/select', 'POST', { mode: 'auto' })); showToast('已开启智能选优 + 60s 断流自愈'); }
+      catch (e) { showToast('切换失败: ' + e.message); }
+    }
+
+    function hintManual() { showToast('直接点击任意节点即可手动锁定'); }
+
+    async function selectNode(name) {
+      try { render(await apiCall('/api/select', 'POST', { name, mode: 'manual' })); showToast(`已切换出口: ${name.replace(/^\[订阅\]\s*/, '')}`); }
+      catch (e) { showToast('切换失败: ' + e.message); }
+    }
+
+    async function addNode() {
+      const inp = document.getElementById('uri-input');
+      const uri = inp.value.trim();
+      if (!uri) return showToast('请粘贴节点链接');
+      const btn = document.getElementById('btn-add');
+      btn.disabled = true; btn.textContent = '添加中...';
+      try { render(await apiCall('/api/add-node', 'POST', { uri })); inp.value = ''; showToast('自建节点已添加并自动同步防冲突！'); }
+      catch (e) { showToast('添加失败: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '+ 添加'; }
+    }
+
+    async function deleteNode(name) {
+      if (!confirm(`确定删除自建节点「${name}」吗？`)) return;
+      try { render(await apiCall('/api/delete-node', 'POST', { name })); showToast(`已删除: ${name}`); }
+      catch (e) { showToast('删除失败: ' + e.message); }
+    }
+
+    async function addSub() {
+      const nEl = document.getElementById('sub-name');
+      const uEl = document.getElementById('sub-url');
+      const url = uEl.value.trim();
+      if (!url) return showToast('请填写订阅链接');
+      const btn = document.getElementById('btn-sub-add');
+      btn.disabled = true; btn.textContent = '拉取清洗中...';
+      try {
+        const st = await apiCall('/api/sub-add', 'POST', { name: nEl.value.trim(), url });
+        nEl.value = ''; uEl.value = ''; subDrawerOpen = true;
+        render(st);
+        showToast('订阅添加成功，已自动过滤仅保留美/日节点！');
+      } catch (e) { showToast('添加订阅失败: ' + e.message); }
+      finally { btn.disabled = false; btn.textContent = '+ 添加订阅'; }
+    }
+
+    async function switchSub(id) {
+      showToast('正在切换订阅并清洗美/日节点...');
+      try { render(await apiCall('/api/sub-switch', 'POST', { id })); showToast('订阅切换完成！'); }
+      catch (e) { showToast('切换订阅失败: ' + e.message); }
+    }
+
+    async function refreshSub() {
+      showToast('正在更新当前订阅并清洗美/日节点...');
+      try { render(await apiCall('/api/sub-refresh', 'POST', {})); showToast('订阅更新完成！'); }
+      catch (e) { showToast('更新订阅失败: ' + e.message); }
+    }
+
+    async function deleteSub(id, name) {
+      if (!confirm(`确定删除订阅「${name}」吗？`)) return;
+      try { render(await apiCall('/api/sub-delete', 'POST', { id })); showToast(`已删除订阅: ${name}`); }
+      catch (e) { showToast('删除失败: ' + e.message); }
+    }
+
+    async function svc(action) {
+      showToast('正在执行操作...');
+      try { render(await apiCall('/api/service', 'POST', { action })); showToast('操作已完成'); }
+      catch (e) { showToast('操作失败: ' + e.message); }
+    }
+
+    updateAutoProbeBtn();
+    restartAutoProbeTimer();
+    refresh();
+    setInterval(refresh, 2500);
+    setTimeout(() => { if (!document.hidden) doProbe(true); }, 600);
+  </script>
+</body>
+</html>

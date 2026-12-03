@@ -1,0 +1,1535 @@
+import { execFile, spawn } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { createConnection } from 'node:net';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export const WEB_CONSOLE_PORT = 19091;
+export const MIXED_PORT = 17897;
+export const API_PORT = 19090;
+
+export function resolveBaseDir() {
+  if (process.env.SMART_PROXY_BASE_DIR && existsSync(process.env.SMART_PROXY_BASE_DIR)) {
+    return process.env.SMART_PROXY_BASE_DIR;
+  }
+  const candidates = [
+    join(__dirname, '..', '..', 'install-path.txt'),
+    join(__dirname, 'install-path.txt'),
+  ];
+  for (const f of candidates) {
+    try {
+      if (existsSync(f)) {
+        const p = readFileSync(f, 'utf-8').replace(/^\uFEFF/, '').trim();
+        if (p) return p;
+      }
+    } catch {}
+  }
+  if (existsSync('D:\\Clash-Google\\mihomo-google.exe') || existsSync('D:\\Clash-Google')) {
+    return 'D:\\Clash-Google';
+  }
+  return join(process.env.LOCALAPPDATA || 'C:\\Clash-Google', 'Clash-Google');
+}
+
+export const BASE_DIR = resolveBaseDir();
+export const PROVIDERS_DIR = join(BASE_DIR, 'providers');
+export const CONFIG_YAML = join(BASE_DIR, 'config.yaml');
+export const NODES_JSON = join(BASE_DIR, 'nodes.json');
+export const SUBS_JSON = join(BASE_DIR, 'subscriptions.json');
+export const GEO_CACHE_JSON = join(BASE_DIR, 'geo-cache.json');
+export const MODE_JSON = join(BASE_DIR, 'mode.json');
+export const CF_CONFIG_JSON = join(BASE_DIR, 'cf-config.json');
+export const WATCHDOG_LOCK = join(BASE_DIR, 'watchdog.lock');
+export const WATCHDOG_STATE_JSON = join(BASE_DIR, 'watchdog-state.json');
+export const AUTO_LOG = join(BASE_DIR, 'auto-switch.log');
+export const MIHOMO_EXE = join(BASE_DIR, 'mihomo-google.exe');
+export const GROUP_NAME = 'Google专线';
+export const GROUP_ENC = encodeURIComponent(GROUP_NAME);
+export const FALLBACK_GROUP = '🆘 订阅灾备';
+export const RELAY_NODE_NAME = '🔄 宿主代理接力';
+
+const SUB_FILTER_REGEX = '(?i)(美国|美西|美东|洛杉矶|西雅图|圣何塞|硅谷|纽约|芝加哥|达拉斯|日本|东京|大阪|品川|US|USA|JP|JPN|America|Japan|Tokyo|Osaka|Seattle)';
+const SUB_EXCLUDE_REGEX = '(?i)(香港|台湾|新加坡|韩国|马来西亚|澳门|中国|英国|德国|剩余|到期|重置|官网|套餐|流量|网址|群组)';
+
+const COUNTRY_CN = {
+  US: '美国', JP: '日本', SG: '新加坡', HK: '中国香港', TW: '中国台湾',
+  KR: '韩国', GB: '英国', DE: '德国', NL: '荷兰', FR: '法国',
+  CA: '加拿大', AU: '澳大利亚', IN: '印度', MY: '马来西亚', TH: '泰国',
+  RU: '俄罗斯', CH: '瑞士', SE: '瑞典', IE: '爱尔兰', CN: '中国本地',
+};
+
+const METRO_CITY_MAP = {
+  'kent': '西雅图', '肯特': '西雅图', 'tukwila': '西雅图', 'renton': '西雅图', 'seattle': '西雅图',
+  'los angeles': '洛杉矶', 'el segundo': '洛杉矶', 'tustin': '洛杉矶',
+  'san jose': '圣何塞(硅谷)', 'santa clara': '硅谷', 'sunnyvale': '硅谷', 'fremont': '硅谷',
+  'secaucus': '纽约(新泽西)', 'piscataway': '纽约(新泽西)', 'clifton': '纽约(新泽西)', 'new york': '纽约',
+  'ashburn': '弗吉尼亚', 'elk grove village': '芝加哥', 'chicago': '芝加哥',
+  'dallas': '达拉斯', 'richardson': '达拉斯', 'miami': '迈阿密', 'atlanta': '亚特兰大',
+  'tokyo': '东京', 'inzai': '东京', '印西': '东京', 'shinagawa': '东京', '品川': '东京', 'ebara': '东京',
+  'osaka': '大阪', 'seoul': '首尔', 'singapore': '新加坡', 'frankfurt': '法兰克福',
+  'london': '伦敦', 'amsterdam': '阿姆斯特丹', 'schiphol': '阿姆斯特丹',
+};
+
+let geoCache = loadJson(GEO_CACHE_JSON, {});
+let prevTraffic = { ts: 0, up: 0, down: 0 };
+let probingPromise = null;
+let lastProbeAt = 0;
+let watchdogTimer = null;
+let watchdogBusy = false;
+let lastAutoCfTriggerAt = 0;
+
+export function loadJson(path, fallback) {
+  try {
+    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf-8').replace(/^\uFEFF/, ''));
+  } catch {}
+  return fallback;
+}
+
+export function saveJson(path, obj) {
+  try {
+    mkdirSync(BASE_DIR, { recursive: true });
+    writeFileSync(path, JSON.stringify(obj, null, 2), 'utf-8');
+  } catch {}
+}
+
+export function appendLog(msg) {
+  try {
+    mkdirSync(BASE_DIR, { recursive: true });
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const ts = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const prev = existsSync(AUTO_LOG) ? readFileSync(AUTO_LOG, 'utf-8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean) : [];
+    prev.push(`[${ts}] ${msg}`);
+    const trimmed = prev.length > 200 ? prev.slice(-150) : prev;
+    writeFileSync(AUTO_LOG, trimmed.join('\r\n') + '\r\n', 'utf-8');
+  } catch {}
+}
+
+function normalizeCity(cityRaw, regionRaw) {
+  const c = String(cityRaw || '').trim();
+  const r = String(regionRaw || '').trim();
+  const key = c.toLowerCase();
+  if (METRO_CITY_MAP[key]) return METRO_CITY_MAP[key];
+  if (METRO_CITY_MAP[c]) return METRO_CITY_MAP[c];
+  if (/shinagawa|ebara|chiyoda|shinjuku|shibuya|minato|ota|koto|tokyo/i.test(key) || /tokyo|东京/i.test(r)) return '东京';
+  if (/seattle|kent|tukwila|renton/i.test(key)) return '西雅图';
+  return c || r;
+}
+
+function inferCountryFromName(name) {
+  const s = String(name || '');
+  if (/日本|东京|大阪|品川|\bJP\b|JPN|Japan|Tokyo|Osaka/i.test(s)) return { countryCode: 'JP', countryCn: '日本' };
+  if (/美国|美西|美东|洛杉矶|西雅图|圣何塞|硅谷|纽约|芝加哥|达拉斯|\bUS\b|USA|America|Seattle/i.test(s)) return { countryCode: 'US', countryCn: '美国' };
+  return { countryCode: 'US', countryCn: '美/日订阅' };
+}
+
+export function loadSubs() {
+  return loadJson(SUBS_JSON, []);
+}
+
+export function getModeState() {
+  return loadJson(MODE_JSON, { mode: 'auto', lockedProxy: '' });
+}
+
+export function loadNodes() {
+  return loadJson(NODES_JSON, []).filter((n) => !n.fromSub);
+}
+
+export function mihomoApi(method, path, bodyObj = null, timeoutMs = 3500) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf-8') : null;
+    const req = httpRequest({
+      hostname: '127.0.0.1',
+      port: API_PORT,
+      path,
+      method,
+      timeout: timeoutMs,
+      headers: payload ? {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': payload.length,
+      } : {},
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf-8');
+        if (res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}: ${raw}`));
+        if (!raw.trim()) return resolve({});
+        try { resolve(JSON.parse(raw)); } catch { resolve({ raw }); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('timeout')); });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function testTcpPort(host, port, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const sock = createConnection({ host, port });
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      try { sock.destroy(); } catch {}
+      resolve(ok);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+async function verifyProxyReachesGoogle(port, timeoutSec = 3) {
+  try {
+    const { stdout } = await execFileAsync('curl.exe', [
+      '-o', 'NUL', '-s',
+      '--max-time', String(timeoutSec),
+      '-x', `http://127.0.0.1:${port}`,
+      '--ssl-no-revoke',
+      '-w', '%{http_code}',
+      'https://www.google.com/generate_204',
+    ], { windowsHide: true, timeout: (timeoutSec + 2) * 1000 });
+    return String(stdout || '').trim() === '204';
+  } catch {
+    return false;
+  }
+}
+
+export async function detectHostProxy() {
+  // 1. Check Windows system proxy first (excluding 17897 itself)
+  try {
+    const { stdout } = await execFileAsync('reg.exe', [
+      'query',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+      '/v', 'ProxyEnable',
+    ], { windowsHide: true, timeout: 2000 });
+    if (/0x1\b/i.test(stdout)) {
+      const { stdout: srvOut } = await execFileAsync('reg.exe', [
+        'query',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+        '/v', 'ProxyServer',
+      ], { windowsHide: true, timeout: 2000 });
+      const m = srvOut.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i);
+      if (m) {
+        const raw = m[1].trim();
+        const pm = raw.match(/(?:https?:\/\/)?(127\.0\.0\.1|localhost):(\d+)/i);
+        if (pm) {
+          const port = Number(pm[2]);
+          if (port && port !== MIXED_PORT && await testTcpPort('127.0.0.1', port) && await verifyProxyReachesGoogle(port, 3)) {
+            return { host: '127.0.0.1', port, source: `系统代理(${port})` };
+          }
+        }
+      }
+    }
+  } catch {}
+
+  // 2. Probe common local proxy ports and verify real Google 204 reachability
+  const commonPorts = [
+    { port: 7897, label: 'Clash Verge(7897)' },
+    { port: 7890, label: 'Clash(7890)' },
+    { port: 10809, label: 'v2rayN(10809)' },
+    { port: 10808, label: 'v2rayN(10808)' },
+    { port: 2081, label: 'Nekoray(2081)' },
+    { port: 7891, label: 'Clash(7891)' },
+  ];
+  for (const item of commonPorts) {
+    if (await testTcpPort('127.0.0.1', item.port, 300) && await verifyProxyReachesGoogle(item.port, 3)) {
+      return { host: '127.0.0.1', port: item.port, source: item.label };
+    }
+  }
+  return null;
+}
+
+export function buildYaml(nodes, subs = loadSubs(), hostRelay = null) {
+  mkdirSync(PROVIDERS_DIR, { recursive: true });
+  const activeSub = subs.find((s) => s.enabled && s.url);
+
+  const effectiveProxies = [...nodes];
+  const useRelay = nodes.length === 0 && !activeSub && hostRelay && hostRelay.port;
+
+  const proxyBlocks = effectiveProxies.map((n) => {
+    const lines = [
+      `  - name: ${JSON.stringify(n.name)}`,
+      `    type: ${n.type}`,
+      `    server: ${n.server}`,
+      `    port: ${n.port}`,
+    ];
+    if (n.type === 'trojan') {
+      lines.push(`    password: ${JSON.stringify(n.password)}`);
+      lines.push(`    udp: ${n.udp !== false}`);
+      if (n.sni) lines.push(`    sni: ${n.sni}`);
+      if (Array.isArray(n.alpn) && n.alpn.length) {
+        lines.push(`    alpn:`);
+        n.alpn.forEach((a) => lines.push(`      - ${JSON.stringify(a)}`));
+      }
+      if (n.clientFingerprint) lines.push(`    client-fingerprint: ${n.clientFingerprint}`);
+      lines.push(`    skip-cert-verify: ${Boolean(n.skipCertVerify)}`);
+      if (n.network === 'ws') {
+        lines.push(`    network: ws`);
+        lines.push(`    ws-opts:`);
+        lines.push(`      path: ${JSON.stringify(n.wsPath || '/')}`);
+        if (n.wsHost) {
+          lines.push(`      headers:`);
+          lines.push(`        Host: ${JSON.stringify(n.wsHost)}`);
+        }
+      }
+    } else if (n.type === 'vless') {
+      lines.push(`    uuid: ${JSON.stringify(n.uuid)}`);
+      lines.push(`    udp: true`);
+      lines.push(`    tls: ${n.tls !== false}`);
+      if (n.flow) lines.push(`    flow: ${n.flow}`);
+      if (n.sni) lines.push(`    servername: ${n.sni}`);
+      if (n.clientFingerprint) lines.push(`    client-fingerprint: ${n.clientFingerprint}`);
+      if (n.realityPublicKey) {
+        lines.push(`    reality-opts:`);
+        lines.push(`      public-key: ${n.realityPublicKey}`);
+        if (n.realityShortId) lines.push(`      short-id: ${JSON.stringify(n.realityShortId)}`);
+      }
+      if (n.network === 'ws') {
+        lines.push(`    network: ws`);
+        lines.push(`    ws-opts:`);
+        lines.push(`      path: ${JSON.stringify(n.wsPath || '/')}`);
+        if (n.wsHost) {
+          lines.push(`      headers:`);
+          lines.push(`        Host: ${JSON.stringify(n.wsHost)}`);
+        }
+      }
+    } else if (n.type === 'ss') {
+      lines.push(`    cipher: ${n.cipher}`);
+      lines.push(`    password: ${JSON.stringify(n.password)}`);
+      lines.push(`    udp: true`);
+    }
+    return lines.join('\n');
+  });
+
+  if (useRelay) {
+    proxyBlocks.push([
+      `  - name: ${JSON.stringify(RELAY_NODE_NAME)}`,
+      `    type: http`,
+      `    server: ${hostRelay.host || '127.0.0.1'}`,
+      `    port: ${hostRelay.port}`,
+    ].join('\n'));
+  }
+
+  const proxyLines = proxyBlocks.length ? `\n${proxyBlocks.join('\n\n')}` : ' []';
+
+  let providerBlock = '';
+  let fallbackGroupBlock = '';
+  let useProviderInMain = '';
+  const mainProxies = [...nodes.map((n) => `      - ${JSON.stringify(n.name)}`)];
+  if (useRelay) mainProxies.push(`      - ${JSON.stringify(RELAY_NODE_NAME)}`);
+
+  if (activeSub) {
+    mainProxies.push(`      - ${JSON.stringify(FALLBACK_GROUP)}`);
+    mainProxies.push(`      - "DIRECT"`);
+    useProviderInMain = `    use:\n      - sub_active\n`;
+    providerBlock = `
+proxy-providers:
+  sub_active:
+    type: http
+    url: ${JSON.stringify(activeSub.url)}
+    path: ./providers/${activeSub.id}.yaml
+    interval: 43200
+    filter: '${SUB_FILTER_REGEX}'
+    exclude-filter: '${SUB_EXCLUDE_REGEX}'
+    override:
+      additional-prefix: "[订阅] "
+    health-check:
+      enable: true
+      url: https://www.google.com/generate_204
+      interval: 600
+`;
+    fallbackGroupBlock = `
+  - name: ${JSON.stringify(FALLBACK_GROUP)}
+    type: url-test
+    use:
+      - sub_active
+    url: https://www.google.com/generate_204
+    interval: 600
+    tolerance: 80
+`;
+  } else {
+    mainProxies.push(`      - "DIRECT"`);
+  }
+
+  return `# Generated by Smart Proxy Plugin v2.0
+mixed-port: ${MIXED_PORT}
+bind-address: 127.0.0.1
+allow-lan: false
+mode: rule
+log-level: warning
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+external-controller: 127.0.0.1:${API_PORT}
+
+profile:
+  store-selected: true
+
+tun:
+  enable: false
+
+dns:
+  enable: true
+  ipv6: false
+  default-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+  nameserver:
+    - https://223.5.5.5/dns-query
+    - https://223.6.6.6/dns-query
+    - https://1.12.12.12/dns-query
+${providerBlock}
+proxies:${proxyLines}
+
+proxy-groups:
+  - name: "Google专线"
+    type: select
+    proxies:
+${mainProxies.join('\n')}
+${useProviderInMain}${fallbackGroupBlock}
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - MATCH,Google专线
+`;
+}
+
+export async function applyAndReloadConfig(nodes, subs) {
+  let relay = null;
+  if (nodes.length === 0 && !subs.some((s) => s.enabled && s.url)) {
+    relay = await detectHostProxy();
+  }
+  const newYaml = buildYaml(nodes, subs, relay);
+  const tmpYaml = join(BASE_DIR, 'config.tmp.yaml');
+  writeFileSync(tmpYaml, newYaml, 'utf-8');
+  try {
+    await execFileAsync(MIHOMO_EXE, ['-t', '-d', BASE_DIR, '-f', tmpYaml], { windowsHide: true });
+  } catch (err) {
+    throw new Error(`配置校验未通过: ${err.stderr || err.stdout || err.message}`);
+  }
+  writeFileSync(CONFIG_YAML, newYaml, 'utf-8');
+  await mihomoApi('PUT', '/configs?force=true', { path: CONFIG_YAML }, 6000);
+}
+
+export function parseProxyUri(uriStr) {
+  const raw = String(uriStr || '').trim();
+  if (!raw) throw new Error('节点链接不能为空');
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('节点链接格式无效'); }
+  const proto = url.protocol.replace(':', '').toLowerCase();
+  const hashName = decodeURIComponent(url.hash.replace(/^#/, '')).trim();
+  const params = url.searchParams;
+
+  if (proto === 'trojan') {
+    const server = url.hostname;
+    const port = Number(url.port || 443);
+    const password = decodeURIComponent(url.username);
+    if (!server || !password) throw new Error('Trojan 链接缺少服务器地址或密码');
+    const netType = (params.get('type') || 'tcp').toLowerCase();
+    const alpnStr = params.get('alpn') || '';
+    return {
+      name: hashName || `Trojan-${server}:${port}`,
+      type: 'trojan', server, port, password, udp: true,
+      sni: params.get('sni') || params.get('peer') || server,
+      alpn: alpnStr ? alpnStr.split(',').map((s) => s.trim()).filter(Boolean) : ['h2', 'http/1.1'],
+      clientFingerprint: params.get('fp') || 'chrome',
+      skipCertVerify: params.get('allowInsecure') === '1' || params.get('allowInsecure') === 'true',
+      network: netType === 'ws' ? 'ws' : 'tcp',
+      wsPath: params.get('path') || '/',
+      wsHost: params.get('host') || '',
+    };
+  }
+  if (proto === 'vless') {
+    const server = url.hostname;
+    const port = Number(url.port || 443);
+    const uuid = decodeURIComponent(url.username);
+    const sec = (params.get('security') || 'tls').toLowerCase();
+    const netType = (params.get('type') || 'tcp').toLowerCase();
+    return {
+      name: hashName || `VLESS-${server}:${port}`,
+      type: 'vless', server, port, uuid,
+      tls: sec === 'tls' || sec === 'reality',
+      flow: params.get('flow') || '',
+      sni: params.get('sni') || server,
+      clientFingerprint: params.get('fp') || 'chrome',
+      realityPublicKey: params.get('pbk') || '',
+      realityShortId: params.get('sid') || '',
+      network: netType === 'ws' ? 'ws' : 'tcp',
+      wsPath: params.get('path') || '/',
+      wsHost: params.get('host') || '',
+    };
+  }
+  if (proto === 'ss') {
+    let userInfo = url.username;
+    if (!url.password) {
+      try { userInfo = Buffer.from(userInfo, 'base64').toString('utf-8'); } catch {}
+    } else {
+      userInfo = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+    }
+    const idx = userInfo.indexOf(':');
+    if (idx < 0) throw new Error('SS 链接缺少加密方式或密码');
+    return {
+      name: hashName || `SS-${url.hostname}:${url.port}`,
+      type: 'ss', server: url.hostname, port: Number(url.port),
+      cipher: userInfo.slice(0, idx), password: userInfo.slice(idx + 1),
+    };
+  }
+  throw new Error(`暂不支持单节点协议 ${proto}（支持 trojan://、vless://、ss://）`);
+}
+
+function isCloudflareOrDomainRelay(host) {
+  const h = String(host || '');
+  if (/^(104\.(1[6-9]|2[0-9]|3[01])\.|172\.(6[4-9]|7[01])\.|162\.159\.|108\.162\.|198\.41\.|188\.114\.)/.test(h)) return true;
+  if (/182682\.xyz|090227\.xyz|cloudflare/i.test(h)) return true;
+  return false;
+}
+
+async function queryIpGeo(ipOrEmpty, viaProxy = false) {
+  const args = ['-s', '--max-time', '5', '--ssl-no-revoke'];
+  if (viaProxy) args.push('-x', `http://127.0.0.1:${MIXED_PORT}`);
+  else args.push('--noproxy', '*');
+  const target = ipOrEmpty
+    ? `http://ip-api.com/json/${encodeURIComponent(ipOrEmpty)}?fields=status,country,countryCode,regionName,city,isp,query&lang=zh-CN`
+    : `http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,query&lang=zh-CN`;
+  try {
+    const { stdout } = await execFileAsync('curl.exe', [...args, target], { windowsHide: true });
+    const j = JSON.parse(stdout);
+    if (j && j.status === 'success' && j.countryCode) {
+      const code = j.countryCode.toUpperCase();
+      return {
+        ip: j.query || ipOrEmpty,
+        countryCode: code,
+        countryCn: COUNTRY_CN[code] || j.country || code,
+        city: normalizeCity(j.city, j.regionName),
+        isp: j.isp || '',
+        updatedAt: Date.now(),
+      };
+    }
+  } catch {}
+  if (viaProxy || ipOrEmpty) {
+    try {
+      const url2 = ipOrEmpty ? `https://ipinfo.io/${encodeURIComponent(ipOrEmpty)}/json` : `https://ipinfo.io/json`;
+      const { stdout } = await execFileAsync('curl.exe', [...args, url2], { windowsHide: true });
+      const j = JSON.parse(stdout);
+      if (j && j.country) {
+        const code = j.country.toUpperCase();
+        return {
+          ip: j.ip || ipOrEmpty,
+          countryCode: code,
+          countryCn: COUNTRY_CN[code] || code,
+          city: normalizeCity(j.city, j.region),
+          isp: j.org || '',
+          updatedAt: Date.now(),
+        };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function resolveNodeGeo(node, isActive = false) {
+  if (!node || node.name === 'DIRECT') {
+    return { ip: '本地宽带', countryCode: 'DIRECT', countryCn: '本地直连', city: '不经代理', isp: '' };
+  }
+  const cached = geoCache[node.name];
+  if (cached && cached.verifiedExit && (Date.now() - (cached.updatedAt || 0) < 3600_000)) {
+    return cached;
+  }
+  if (isActive) {
+    const realExit = await queryIpGeo('', true);
+    if (realExit) {
+      realExit.verifiedExit = true;
+      if (isCloudflareOrDomainRelay(node.server)) {
+        realExit.isp = `CF优选(${node.server}) -> ${realExit.isp || '源站'}`;
+      }
+      geoCache[node.name] = realExit;
+      saveJson(GEO_CACHE_JSON, geoCache);
+      return realExit;
+    }
+  }
+  if (cached && cached.countryCode && cached.countryCode !== 'UN' && (Date.now() - (cached.updatedAt || 0) < 3600_000)) {
+    return cached;
+  }
+  if (isCloudflareOrDomainRelay(node.server)) {
+    return cached || { ip: `CF优选(${node.server})`, countryCode: 'US', countryCn: '美国', city: 'CF中转', isp: 'Cloudflare CDN' };
+  }
+  let ip = node.server;
+  if (ip && !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+    try { const res = await lookup(ip, { family: 4 }); ip = res.address; } catch {}
+  }
+  const geo = ip ? await queryIpGeo(ip, false) : null;
+  if (geo) {
+    geoCache[node.name] = geo;
+    saveJson(GEO_CACHE_JSON, geoCache);
+    return geo;
+  }
+  return cached || { ip: node.server || '', countryCode: 'UN', countryCn: '未知地区', city: '', isp: '' };
+}
+
+export async function probeAll(forceGeo = false) {
+  if (probingPromise) return probingPromise;
+  probingPromise = (async () => {
+    const nodes = loadNodes();
+    if (forceGeo) geoCache = {};
+
+    const allNames = [...nodes.map((n) => n.name), FALLBACK_GROUP, 'DIRECT'];
+    const delayTasks = allNames.map(async (name) => {
+      try {
+        await mihomoApi(
+          'GET',
+          `/proxies/${encodeURIComponent(name)}/delay?timeout=4500&url=${encodeURIComponent('https://www.google.com/generate_204')}`,
+          null,
+          5500
+        );
+      } catch {}
+    });
+
+    const subCheckTask = mihomoApi('GET', '/providers/proxies/sub_active/healthcheck', null, 8000).catch(() => {});
+    await Promise.all([...delayTasks, subCheckTask]);
+
+    let activeName = '';
+    try {
+      const grp = await mihomoApi('GET', `/proxies/${GROUP_ENC}`);
+      activeName = grp.now || '';
+    } catch {}
+
+    await Promise.all(nodes.map(async (n) => {
+      await resolveNodeGeo(n, n.name === activeName);
+    }));
+    lastProbeAt = Date.now();
+  })().finally(() => {
+    probingPromise = null;
+  });
+  return probingPromise;
+}
+
+// ---------- P2: Clash Verge Auto-Detection & Safe Bypass Injection ----------
+function getClashVergeDir() {
+  return join(process.env.APPDATA || '', 'io.github.clash-verge-rev.clash-verge-rev');
+}
+
+function buildClashVergeBypassSpec(nodes = loadNodes()) {
+  const rules = ['PROCESS-NAME,mihomo-google.exe,DIRECT'];
+  const excludeAddrs = [
+    '223.5.5.5/32',
+    '223.6.6.6/32',
+    '119.29.29.29/32',
+    '1.12.12.12/32',
+  ];
+  const fakeIpBypass = ['dns.alidns.com', 'doh.pub'];
+
+  const seenRules = new Set(rules);
+  const seenExcl = new Set(excludeAddrs);
+  const seenFake = new Set(fakeIpBypass);
+
+  const addHost = (raw) => {
+    const h = String(raw || '').trim();
+    if (!h) return;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+      const cidr = `${h}/32`;
+      const r = `IP-CIDR,${cidr},DIRECT,no-resolve`;
+      if (!seenRules.has(r)) { seenRules.add(r); rules.push(r); }
+      if (!seenExcl.has(cidr)) { seenExcl.add(cidr); excludeAddrs.push(cidr); }
+    } else if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(h)) {
+      const r = `DOMAIN,${h},DIRECT`;
+      if (!seenRules.has(r)) { seenRules.add(r); rules.push(r); }
+      if (!seenFake.has(h)) { seenFake.add(h); fakeIpBypass.push(h); }
+    }
+  };
+
+  for (const n of nodes) {
+    addHost(n.server);
+    if (n.sni && n.sni !== n.server) addHost(n.sni);
+  }
+  const cfCfg = loadJson(CF_CONFIG_JSON, null);
+  if (cfCfg?.fixedIp) addHost(cfCfg.fixedIp);
+
+  return { rules, excludeAddrs, fakeIpBypass };
+}
+
+export function getClashVergeStatus() {
+  const cvDir = getClashVergeDir();
+  const profilesDir = join(cvDir, 'profiles');
+  const scriptPath = join(profilesDir, 'Script.js');
+  const vergeYaml = join(cvDir, 'verge.yaml');
+  const installed = existsSync(cvDir);
+  if (!installed) {
+    return { installed: false, tunEnabled: false, synced: true, missingCount: 0, scriptPath };
+  }
+
+  let tunEnabled = false;
+  try {
+    if (existsSync(vergeYaml)) {
+      const txt = readFileSync(vergeYaml, 'utf-8');
+      tunEnabled = /enable_tun_mode:\s*true/i.test(txt);
+    }
+  } catch {}
+
+  const spec = buildClashVergeBypassSpec();
+  let scriptText = '';
+  try {
+    if (existsSync(scriptPath)) scriptText = readFileSync(scriptPath, 'utf-8');
+  } catch {}
+
+  const missing = [];
+  for (const r of spec.rules) {
+    if (!scriptText.includes(r)) missing.push(r);
+  }
+  for (const a of spec.excludeAddrs) {
+    if (!scriptText.includes(a)) missing.push(a);
+  }
+  return {
+    installed: true,
+    tunEnabled,
+    synced: missing.length === 0,
+    missingCount: missing.length,
+    missingSample: missing.slice(0, 4),
+    scriptPath,
+  };
+}
+
+export function syncClashVerge() {
+  const cvDir = getClashVergeDir();
+  const profilesDir = join(cvDir, 'profiles');
+  const scriptPath = join(profilesDir, 'Script.js');
+  if (!existsSync(cvDir)) {
+    throw new Error('未检测到 Clash Verge 安装目录');
+  }
+  mkdirSync(profilesDir, { recursive: true });
+  const spec = buildClashVergeBypassSpec();
+
+  const START_MARK = '// >>> SMART-PROXY-AUTO-BYPASS START';
+  const END_MARK = '// <<< SMART-PROXY-AUTO-BYPASS END';
+
+  const block = `${START_MARK}
+function __smartProxyApplyBypass(config) {
+  const bypassRules = ${JSON.stringify(spec.rules, null, 4)};
+  if (!Array.isArray(config.rules)) config.rules = [];
+  const existingRules = new Set(config.rules);
+  config.rules = [...bypassRules.filter((r) => !existingRules.has(r)), ...config.rules];
+
+  if (!config.tun || typeof config.tun !== "object") config.tun = {};
+  const excludeAddrs = ${JSON.stringify(spec.excludeAddrs, null, 4)};
+  const curExcl = Array.isArray(config.tun["route-exclude-address"]) ? config.tun["route-exclude-address"] : [];
+  config.tun["route-exclude-address"] = Array.from(new Set([...curExcl, ...excludeAddrs]));
+
+  if (!config.dns || typeof config.dns !== "object") config.dns = {};
+  const fakeIpBypass = ${JSON.stringify(spec.fakeIpBypass, null, 4)};
+  const curFilter = Array.isArray(config.dns["fake-ip-filter"]) ? config.dns["fake-ip-filter"] : [];
+  config.dns["fake-ip-filter"] = Array.from(new Set([...curFilter, ...fakeIpBypass]));
+  return config;
+}
+${END_MARK}`;
+
+  let curText = '';
+  if (existsSync(scriptPath)) {
+    curText = readFileSync(scriptPath, 'utf-8');
+    try { copyFileSync(scriptPath, `${scriptPath}.bak`); } catch {}
+  }
+
+  let nextText = '';
+  if (curText.includes(START_MARK) && curText.includes(END_MARK)) {
+    const re = new RegExp(`${START_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${END_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+    nextText = curText.replace(re, block);
+  } else if (!curText.trim() || curText.includes('isolate dedicated mihomo-google.exe from TUN hijack') || /^\s*function\s+main\s*\([^)]*\)\s*\{\s*return\s+config;?\s*\}\s*$/m.test(curText)) {
+    nextText = `// Clash Verge Global Extension Script (Managed by Smart Proxy v2.0)\n${block}\n\nfunction main(config, profileName) {\n  return __smartProxyApplyBypass(config);\n}\n`;
+  } else {
+    // Preserve custom user main() by wrapping it non-destructively
+    nextText = `${block}\n\n${curText.replace(/function\s+main\s*\(/, 'function __userOriginalMain(')}\n\nfunction main(config, profileName) {\n  const out = typeof __userOriginalMain === "function" ? (__userOriginalMain(config, profileName) || config) : config;\n  return __smartProxyApplyBypass(out);\n}\n`;
+  }
+
+  writeFileSync(scriptPath, nextText, 'utf-8');
+  appendLog(`[Clash Verge 防冲突] 已自动同步 ${spec.rules.length} 条放行规则与 ${spec.excludeAddrs.length} 个直连 IP 段到 Script.js`);
+  return getClashVergeStatus();
+}
+
+// ---------- P1: Runtime Watchdog (60s heartbeat + 2-strike failover) ----------
+async function checkGoogle204ViaProxy(timeoutSec = 4) {
+  const t0 = Date.now();
+  try {
+    const { stdout } = await execFileAsync('curl.exe', [
+      '-o', 'NUL', '-s',
+      '--max-time', String(timeoutSec),
+      '-x', `http://127.0.0.1:${MIXED_PORT}`,
+      '--ssl-no-revoke',
+      '-w', '%{http_code}',
+      'https://www.google.com/generate_204',
+    ], { windowsHide: true, timeout: (timeoutSec + 2) * 1000 });
+    const code = String(stdout || '').trim();
+    return { ok: code === '204', code, ms: Date.now() - t0 };
+  } catch {
+    return { ok: false, code: 'ERR', ms: Date.now() - t0 };
+  }
+}
+
+function acquireWatchdogLock() {
+  try {
+    if (existsSync(WATCHDOG_LOCK)) {
+      const lock = loadJson(WATCHDOG_LOCK, null);
+      if (lock && lock.pid !== process.pid && (Date.now() - (lock.ts || 0)) < 90_000) {
+        return false;
+      }
+    }
+    saveJson(WATCHDOG_LOCK, { pid: process.pid, ts: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function runWatchdogTick() {
+  if (watchdogBusy) return;
+  if (!acquireWatchdogLock()) return;
+  watchdogBusy = true;
+  try {
+    const modeState = getModeState();
+    const nodes = loadNodes();
+    const subs = loadSubs();
+    const hasActiveSub = subs.some((s) => s.enabled && s.url);
+    const state = loadJson(WATCHDOG_STATE_JSON, {
+      enabled: true,
+      lastCheckAt: 0,
+      googleOk: null,
+      googleMs: 0,
+      consecutiveFails: 0,
+      lastFailover: null,
+    });
+
+    // Ensure mihomo is running
+    let activeNow = '';
+    try {
+      const grp = await mihomoApi('GET', `/proxies/${GROUP_ENC}`, null, 2000);
+      activeNow = grp.now || '';
+    } catch {
+      state.lastCheckAt = Date.now();
+      state.googleOk = false;
+      saveJson(WATCHDOG_STATE_JSON, state);
+      return;
+    }
+
+    if (nodes.length === 0 && !hasActiveSub) {
+      state.lastCheckAt = Date.now();
+      saveJson(WATCHDOG_STATE_JSON, state);
+      return;
+    }
+
+    const res1 = await checkGoogle204ViaProxy(4);
+    if (res1.ok) {
+      state.lastCheckAt = Date.now();
+      state.googleOk = true;
+      state.googleMs = res1.ms;
+      state.consecutiveFails = 0;
+      saveJson(WATCHDOG_STATE_JSON, state);
+      return;
+    }
+
+    // Only auto-failover in auto mode (manual mode still reports health)
+    if ((modeState.mode || 'auto') !== 'auto') {
+      state.lastCheckAt = Date.now();
+      state.googleOk = false;
+      state.googleMs = res1.ms;
+      state.consecutiveFails = (state.consecutiveFails || 0) + 1;
+      saveJson(WATCHDOG_STATE_JSON, state);
+      return;
+    }
+
+    // 2-strike confirmation (wait 5s and retry once before failing over)
+    await new Promise((r) => setTimeout(r, 5000));
+    const res2 = await checkGoogle204ViaProxy(4);
+    if (res2.ok) {
+      state.lastCheckAt = Date.now();
+      state.googleOk = true;
+      state.googleMs = res2.ms;
+      state.consecutiveFails = 0;
+      saveJson(WATCHDOG_STATE_JSON, state);
+      return;
+    }
+
+    // Confirmed failure -> select best healthy backup respecting strict Tier-1 -> Tier-2 -> Fallback priority
+    const tier1 = [];
+    const tier2 = [];
+    for (const n of nodes) {
+      if (n.name === activeNow) continue;
+      if (/ESA|西雅图|Seattle|US|美|CF|xrcf|xr$/i.test(n.name)) tier1.push(n.name);
+      else tier2.push(n.name);
+    }
+    const tiers = [];
+    if (tier1.length) tiers.push(tier1);
+    if (tier2.length) tiers.push(tier2);
+    if (hasActiveSub && activeNow !== FALLBACK_GROUP) tiers.push([FALLBACK_GROUP]);
+
+    let bestName = '';
+    let bestDelay = 99999;
+    for (const bucket of tiers) {
+      for (const c of bucket) {
+        try {
+          const d = await mihomoApi(
+            'GET',
+            `/proxies/${encodeURIComponent(c)}/delay?timeout=3800&url=${encodeURIComponent('https://www.google.com/generate_204')}`,
+            null,
+            4800
+          );
+          if (d && d.delay > 0 && d.delay < bestDelay) {
+            bestDelay = d.delay;
+            bestName = c;
+          }
+        } catch {}
+      }
+      if (bestName) break;
+    }
+
+    if (bestName) {
+      await mihomoApi('PUT', `/proxies/${GROUP_ENC}`, { name: bestName }, 3000);
+      const msg = `[Watchdog自愈] 检测到 [${activeNow}] 连续2次访问Google失败，已自动切换至 [${bestName}] (${bestDelay}ms)`;
+      appendLog(msg);
+      state.lastFailover = { at: Date.now(), from: activeNow, to: bestName, delay: bestDelay };
+      state.googleOk = true;
+      state.googleMs = bestDelay;
+      state.consecutiveFails = 0;
+    } else {
+      state.googleOk = false;
+      state.consecutiveFails = (state.consecutiveFails || 0) + 1;
+      appendLog(`[Watchdog告警] 当前出口 [${activeNow}] 不可达，且备选节点暂未测通`);
+      // Trigger CF optimize if a dynamic CF node exists (30-min cooldown)
+      const hasDynCf = nodes.some((n) => /动态|dynamic/i.test(n.name) || isCloudflareOrDomainRelay(n.server));
+      const cfScript = join(BASE_DIR, 'cf-optimize.ps1');
+      if (hasDynCf && existsSync(cfScript) && (Date.now() - lastAutoCfTriggerAt > 1800_000)) {
+        lastAutoCfTriggerAt = Date.now();
+        appendLog('[Watchdog自愈] 自动触发后台 CF IP 优选抢救动态节点...');
+        spawn('powershell.exe', [
+          '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+          '-File', cfScript,
+        ], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      }
+    }
+    state.lastCheckAt = Date.now();
+    saveJson(WATCHDOG_STATE_JSON, state);
+  } catch {
+  } finally {
+    watchdogBusy = false;
+  }
+}
+
+export function startWatchdog() {
+  if (watchdogTimer) return;
+  // Delay initial heartbeat 12s after startup so it doesn't compete with initial probe
+  setTimeout(() => { runWatchdogTick().catch(() => {}); }, 12_000);
+  watchdogTimer = setInterval(() => { runWatchdogTick().catch(() => {}); }, 60_000);
+}
+
+// ---------- P2: Encrypted Personal Migration Backup (.spbak) ----------
+export function exportEncryptedBackup(passphrase, includeCfConfig = false) {
+  const pass = String(passphrase || '');
+  if (pass.length < 4) throw new Error('加密口令至少需要 4 个字符');
+
+  const payloadObj = {
+    exportedAt: new Date().toISOString(),
+    nodes: loadNodes(),
+    subscriptions: loadSubs(),
+    mode: getModeState(),
+  };
+  if (includeCfConfig && existsSync(CF_CONFIG_JSON)) {
+    payloadObj.cfConfig = loadJson(CF_CONFIG_JSON, null);
+  }
+
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const key = scryptSync(pass, salt, 32);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payloadObj), 'utf-8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  return {
+    format: 'smart-proxy-backup',
+    version: 2,
+    kdf: 'scrypt',
+    cipher: 'aes-256-gcm',
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+    summary: {
+      nodeCount: payloadObj.nodes.length,
+      subCount: payloadObj.subscriptions.length,
+      hasCfConfig: Boolean(payloadObj.cfConfig),
+    },
+  };
+}
+
+export async function importEncryptedBackup(backupInput, passphrase) {
+  const pass = String(passphrase || '');
+  if (!pass) throw new Error('请输入解密口令');
+
+  let envelope = backupInput;
+  if (typeof backupInput === 'string') {
+    try { envelope = JSON.parse(backupInput.replace(/^\uFEFF/, '')); }
+    catch { throw new Error('备份文件格式无效（非 JSON/.spbak）'); }
+  }
+  if (!envelope || envelope.format !== 'smart-proxy-backup' || !envelope.salt || !envelope.iv || !envelope.tag || !envelope.data) {
+    throw new Error('不是有效的 Smart Proxy 加密迁移包 (.spbak)');
+  }
+
+  let payloadObj;
+  try {
+    const salt = Buffer.from(envelope.salt, 'base64');
+    const iv = Buffer.from(envelope.iv, 'base64');
+    const tag = Buffer.from(envelope.tag, 'base64');
+    const data = Buffer.from(envelope.data, 'base64');
+    const key = scryptSync(pass, salt, 32);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf-8');
+    payloadObj = JSON.parse(decrypted);
+  } catch {
+    throw new Error('口令错误或备份文件已损坏');
+  }
+
+  const nodes = Array.isArray(payloadObj.nodes) ? payloadObj.nodes : [];
+  const subs = Array.isArray(payloadObj.subscriptions) ? payloadObj.subscriptions : [];
+  const mode = payloadObj.mode && typeof payloadObj.mode === 'object'
+    ? payloadObj.mode
+    : { mode: 'auto', lockedProxy: '' };
+
+  await applyAndReloadConfig(nodes, subs);
+  saveJson(NODES_JSON, nodes);
+  saveJson(SUBS_JSON, subs);
+  saveJson(MODE_JSON, mode);
+  if (payloadObj.cfConfig && typeof payloadObj.cfConfig === 'object') {
+    saveJson(CF_CONFIG_JSON, payloadObj.cfConfig);
+  }
+
+  if (subs.some((s) => s.enabled && s.url)) {
+    await mihomoApi('PUT', '/providers/proxies/sub_active', null, 15000).catch(() => {});
+  }
+  if (nodes.length > 0) {
+    const pick = (mode.mode === 'manual' && mode.lockedProxy) ? mode.lockedProxy : nodes[0].name;
+    await mihomoApi('PUT', `/proxies/${GROUP_ENC}`, { name: pick }).catch(() => {});
+  }
+  // Auto-sync Clash Verge if installed
+  try {
+    if (getClashVergeStatus().installed) syncClashVerge();
+  } catch {}
+
+  appendLog(`[迁移还原] 已从加密包导入 ${nodes.length} 个自建节点 + ${subs.length} 个订阅`);
+  await probeAll(true).catch(() => {});
+  return { nodeCount: nodes.length, subCount: subs.length };
+}
+
+// ---------- P0/P1: System Diagnostics & Shortcut Repair ----------
+async function checkShortcutStatus() {
+  try {
+    const ps = `
+$wsh = New-Object -ComObject WScript.Shell
+$targets = @(
+  (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Antigravity.lnk'),
+  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Antigravity.lnk')
+)
+$res = @()
+foreach ($t in $targets) {
+  if (Test-Path $t) {
+    $s = $wsh.CreateShortcut($t)
+    $hooked = ($s.TargetPath -match 'wscript\\.exe') -and ($s.Arguments -match '3-启动Antigravity')
+    $res += @{ path = $t; exists = $true; hooked = $hooked; target = $s.TargetPath }
+  } else {
+    $res += @{ path = $t; exists = $false; hooked = $false; target = '' }
+  }
+}
+$res | ConvertTo-Json -Compress
+`;
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true, timeout: 5000 });
+    const arr = JSON.parse(String(stdout || '[]').trim() || '[]');
+    const list = Array.isArray(arr) ? arr : [arr];
+    const hookedCount = list.filter((x) => x.hooked).length;
+    const existingCount = list.filter((x) => x.exists).length;
+    return { ok: existingCount > 0 && hookedCount === existingCount, hookedCount, existingCount, list };
+  } catch {
+    return { ok: false, hookedCount: 0, existingCount: 0, list: [] };
+  }
+}
+
+export async function repairShortcuts() {
+  const autoScript = join(BASE_DIR, 'auto-switch.ps1');
+  if (!existsSync(autoScript)) throw new Error('未找到 auto-switch.ps1');
+  const { stdout } = await execFileAsync('powershell.exe', [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', autoScript, '-RepairShortcutsOnly',
+  ], { windowsHide: true, timeout: 10000 });
+  return { output: String(stdout || '').trim(), shortcuts: await checkShortcutStatus() };
+}
+
+async function checkTrayRunning() {
+  try {
+    const { stdout } = await execFileAsync('tasklist.exe', ['/FI', 'IMAGENAME eq smart-proxy-tray.exe', '/NH'], { windowsHide: true, timeout: 2500 });
+    return /smart-proxy-tray\.exe/i.test(stdout);
+  } catch {
+    return false;
+  }
+}
+
+export async function runDiagnostics() {
+  const [sys, google, shortcuts, cv, consoleUp, trayUp] = await Promise.all([
+    checkSystemState(),
+    checkGoogle204ViaProxy(4),
+    checkShortcutStatus(),
+    Promise.resolve(getClashVergeStatus()),
+    testTcpPort('127.0.0.1', WEB_CONSOLE_PORT, 400),
+    checkTrayRunning(),
+  ]);
+  const wd = loadJson(WATCHDOG_STATE_JSON, null);
+  return {
+    checkedAt: Date.now(),
+    baseDir: BASE_DIR,
+    consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
+    consoleUp,
+    trayUp,
+    mihomoInstalled: sys.installed,
+    taskAutoSwitch: sys.taskRegistered,
+    taskCfOptimize: sys.cfTaskRegistered,
+    agyHooked: sys.agyHooked,
+    google,
+    shortcuts,
+    clashVerge: cv,
+    watchdog: wd,
+  };
+}
+
+let agyHookCache = { ts: 0, hooked: false };
+async function checkAgyProcessHooked() {
+  if ((process.env.HTTP_PROXY || '').includes(String(MIXED_PORT)) || (process.env.HTTPS_PROXY || '').includes(String(MIXED_PORT))) {
+    return true;
+  }
+  if (Date.now() - agyHookCache.ts < 8000) return agyHookCache.hooked;
+  try {
+    const { stdout } = await execFileAsync('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+      `$p = Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*${MIXED_PORT}*' } | Select-Object -First 1; if ($p) { 'YES' } else { 'NO' }`,
+    ], { windowsHide: true, timeout: 3500 });
+    const hooked = String(stdout || '').trim() === 'YES';
+    agyHookCache = { ts: Date.now(), hooked };
+    return hooked;
+  } catch {
+    return agyHookCache.hooked;
+  }
+}
+
+export async function checkSystemState() {
+  const installed = existsSync(MIHOMO_EXE) && existsSync(CONFIG_YAML);
+  let taskRegistered = false;
+  let cfTaskRegistered = false;
+  const agyHooked = await checkAgyProcessHooked();
+  try {
+    await execFileAsync('schtasks.exe', ['/Query', '/TN', 'ClashGoogle-AutoSwitch'], { windowsHide: true });
+    taskRegistered = true;
+  } catch {}
+  try {
+    await execFileAsync('schtasks.exe', ['/Query', '/TN', 'ClashGoogle-CFOptimize'], { windowsHide: true });
+    cfTaskRegistered = true;
+  } catch {}
+  return { installed, taskRegistered, cfTaskRegistered, agyHooked };
+}
+
+export async function ensureStandaloneConsole() {
+  const up = await testTcpPort('127.0.0.1', WEB_CONSOLE_PORT, 300);
+  if (up) return true;
+  const scriptPath = join(__dirname, 'web-console.mjs');
+  if (!existsSync(scriptPath)) return false;
+  try {
+    spawn(process.execPath, [scriptPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, SMART_PROXY_BASE_DIR: BASE_DIR },
+    }).unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getFullStatus() {
+  const sys = await checkSystemState();
+  const modeState = getModeState();
+  const nodes = loadNodes();
+  const subs = loadSubs();
+  const activeSub = subs.find((s) => s.enabled);
+  const clashVerge = getClashVergeStatus();
+  const watchdog = loadJson(WATCHDOG_STATE_JSON, { enabled: true, googleOk: null, lastCheckAt: 0 });
+
+  let running = false;
+  let activeNow = '';
+  let proxiesMeta = {};
+  let subNodes = [];
+  let fallbackStatus = null;
+  let traffic = { upTotalMB: 0, downTotalMB: 0, upSpeedKB: 0, downSpeedKB: 0, activeConns: 0 };
+
+  try {
+    const allProxies = await mihomoApi('GET', '/proxies', null, 1800);
+    running = true;
+    proxiesMeta = allProxies.proxies || {};
+    activeNow = proxiesMeta[GROUP_NAME]?.now || '';
+
+    if (activeSub) {
+      try {
+        const prov = await mihomoApi('GET', '/providers/proxies', null, 1800);
+        const pList = prov?.providers?.sub_active?.proxies || [];
+        subNodes = pList.map((p) => {
+          const h = p.history || [];
+          const d = h.length ? h[h.length - 1].delay : null;
+          const displayName = String(p.name || '').replace(/^\[订阅\]\s*/, '');
+          const inf = inferCountryFromName(displayName);
+          return {
+            name: p.name,
+            displayName,
+            type: (p.type || '').toUpperCase(),
+            delay: d && d > 0 ? d : null,
+            active: activeNow === p.name,
+            geo: inf,
+          };
+        });
+      } catch {}
+
+      if (proxiesMeta[FALLBACK_GROUP]) {
+        const fbMeta = proxiesMeta[FALLBACK_GROUP];
+        const fbNow = String(fbMeta.now || '').replace(/^\[订阅\]\s*/, '');
+        const fbHist = fbMeta.history || [];
+        const fbDelay = fbHist.length ? fbHist[fbHist.length - 1].delay : null;
+        const inf = inferCountryFromName(fbNow);
+        fallbackStatus = {
+          name: FALLBACK_GROUP,
+          subName: activeSub.name,
+          currentPick: fbNow,
+          delay: fbDelay && fbDelay > 0 ? fbDelay : null,
+          active: activeNow === FALLBACK_GROUP,
+          geo: inf,
+        };
+      }
+    }
+
+    const conns = await mihomoApi('GET', '/connections', null, 1800);
+    const nowTs = Date.now();
+    const up = conns.uploadTotal || 0;
+    const down = conns.downloadTotal || 0;
+    let upSpeedKB = 0, downSpeedKB = 0;
+    if (prevTraffic.ts > 0 && nowTs > prevTraffic.ts && up >= prevTraffic.up && down >= prevTraffic.down) {
+      const dt = (nowTs - prevTraffic.ts) / 1000;
+      upSpeedKB = Math.round(((up - prevTraffic.up) / 1024) / dt * 10) / 10;
+      downSpeedKB = Math.round(((down - prevTraffic.down) / 1024) / dt * 10) / 10;
+    }
+    prevTraffic = { ts: nowTs, up, down };
+    traffic = {
+      upTotalMB: Math.round((up / 1048576) * 100) / 100,
+      downTotalMB: Math.round((down / 1048576) * 100) / 100,
+      upSpeedKB,
+      downSpeedKB,
+      activeConns: (conns.connections || []).length,
+    };
+  } catch {
+    running = false;
+  }
+
+  const bootstrapMode = (nodes.length > 0 || Boolean(activeSub))
+    ? 'normal'
+    : (proxiesMeta[RELAY_NODE_NAME] ? 'relay' : 'empty');
+
+  const customItems = [
+    ...nodes.map((n) => {
+      const hist = proxiesMeta[n.name]?.history || [];
+      const lastDelay = hist.length ? hist[hist.length - 1].delay : null;
+      const fallbackGeo = isCloudflareOrDomainRelay(n.server)
+        ? { ip: `CF优选(${n.server})`, countryCode: 'US', countryCn: '美国', city: 'CF中转', isp: `CF优选(${n.server})` }
+        : { ip: n.server, countryCode: 'UN', countryCn: '识别中...', city: '' };
+      const geo = geoCache[n.name] || fallbackGeo;
+      return {
+        name: n.name,
+        type: (n.type || 'PROXY').toUpperCase(),
+        server: `${n.server}:${n.port}`,
+        active: activeNow === n.name,
+        delay: lastDelay && lastDelay > 0 ? lastDelay : null,
+        geo,
+      };
+    }),
+  ];
+
+  if (proxiesMeta[RELAY_NODE_NAME]) {
+    const h = proxiesMeta[RELAY_NODE_NAME]?.history || [];
+    const d = h.length ? h[h.length - 1].delay : null;
+    customItems.push({
+      name: RELAY_NODE_NAME,
+      type: 'RELAY',
+      server: '自动接力本机已有代理（导入个人节点后自动退出）',
+      active: activeNow === RELAY_NODE_NAME,
+      isBuiltin: true,
+      delay: d && d > 0 ? d : null,
+      geo: { ip: '本机宿主代理', countryCode: 'DIRECT', countryCn: '宿主代理接力', city: '首次零死锁模式', isp: '' },
+    });
+  }
+
+  customItems.push({
+    name: 'DIRECT',
+    type: 'DIRECT',
+    server: '物理网卡直连 (仅手动应急，永不自动切入)',
+    active: activeNow === 'DIRECT',
+    isBuiltin: true,
+    delay: (() => {
+      const h = proxiesMeta['DIRECT']?.history || [];
+      const d = h.length ? h[h.length - 1].delay : null;
+      return d && d > 0 ? d : null;
+    })(),
+    geo: { ip: '本地网络', countryCode: 'DIRECT', countryCn: '本地直连', city: '不经代理', isp: '' },
+  });
+
+  let activeItem = customItems.find((x) => x.active);
+  if (!activeItem && fallbackStatus && fallbackStatus.active) {
+    activeItem = {
+      name: `订阅灾备 (${fallbackStatus.currentPick || fallbackStatus.subName})`,
+      type: 'SUB-FALLBACK',
+      delay: fallbackStatus.delay,
+      geo: { ip: `订阅「${fallbackStatus.subName}」`, countryCode: fallbackStatus.geo.countryCode, countryCn: fallbackStatus.geo.countryCn, city: '灾备自动优选' },
+    };
+  }
+  if (!activeItem && activeNow) {
+    const sMatch = subNodes.find((x) => x.name === activeNow);
+    if (sMatch) {
+      activeItem = {
+        name: sMatch.displayName,
+        type: sMatch.type,
+        delay: sMatch.delay,
+        geo: { ip: `来自订阅「${activeSub?.name || ''}」`, countryCode: sMatch.geo.countryCode, countryCn: sMatch.geo.countryCn, city: '订阅节点' },
+      };
+    }
+  }
+  if (!activeItem) activeItem = customItems[0];
+
+  let logs = [];
+  if (existsSync(AUTO_LOG)) {
+    try {
+      logs = readFileSync(AUTO_LOG, 'utf-8').replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter(Boolean).slice(-10).reverse();
+    } catch {}
+  }
+
+  const hasCfOptScript = existsSync(join(BASE_DIR, 'cf-optimize.ps1'));
+
+  return {
+    version: '2.0.0',
+    baseDir: BASE_DIR,
+    consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
+    bootstrapMode,
+    sys, running,
+    mode: modeState.mode || 'auto',
+    lockedProxy: modeState.lockedProxy || '',
+    activeNow, activeItem,
+    nodes: customItems,
+    subs,
+    subNodes,
+    fallbackStatus,
+    traffic, logs,
+    clashVerge,
+    watchdog,
+    hasCfOptScript,
+    probing: Boolean(probingPromise),
+    lastProbeAt,
+  };
+}
+
+// Unified API Route Table (shared by SidecarApp and Standalone Web Console)
+export function getApiRoutes() {
+  return [
+    { method: 'GET', path: '/api/status', handler: async () => await getFullStatus() },
+    {
+      method: 'POST', path: '/api/probe', handler: async (data) => {
+        await probeAll(Boolean(data && data.forceGeo));
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/cf-optimize', handler: async (data) => {
+        const cfScript = join(BASE_DIR, 'cf-optimize.ps1');
+        if (!existsSync(cfScript)) throw new Error('未找到 cf-optimize.ps1');
+        const args = [
+          '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+          '-File', cfScript,
+        ];
+        if (data && data.force) args.push('-Force');
+        const { stdout } = await execFileAsync('powershell.exe', args, { windowsHide: true, timeout: 120000 });
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        let cfResult = null;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try { cfResult = JSON.parse(lines[i]); break; } catch {}
+        }
+        try {
+          if (cfResult?.switched && getClashVergeStatus().installed) syncClashVerge();
+        } catch {}
+        await probeAll(false).catch(() => {});
+        const status = await getFullStatus();
+        return { ...status, cfResult };
+      },
+    },
+    {
+      method: 'POST', path: '/api/select', handler: async (data) => {
+        const { name, mode } = data || {};
+        if (mode === 'auto') {
+          saveJson(MODE_JSON, { mode: 'auto', lockedProxy: '' });
+          try {
+            await execFileAsync('powershell.exe', [
+              '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+              '-File', join(BASE_DIR, 'auto-switch.ps1'), '-Immediate',
+            ], { windowsHide: true, timeout: 20000 });
+          } catch {}
+        } else if (name) {
+          saveJson(MODE_JSON, { mode: 'manual', lockedProxy: name });
+          await mihomoApi('PUT', `/proxies/${GROUP_ENC}`, { name });
+          if (name !== 'DIRECT' && name !== FALLBACK_GROUP && name !== RELAY_NODE_NAME && !name.startsWith('[订阅] ')) {
+            queryIpGeo('', true).then((g) => {
+              if (g) { g.verifiedExit = true; geoCache[name] = g; saveJson(GEO_CACHE_JSON, geoCache); }
+            }).catch(() => {});
+          }
+        }
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/add-node', handler: async (data) => {
+        const parsed = parseProxyUri(data?.uri);
+        const nodes = loadNodes();
+        const idx = nodes.findIndex((x) => x.name === parsed.name);
+        if (idx >= 0) nodes[idx] = parsed; else nodes.push(parsed);
+        await applyAndReloadConfig(nodes, loadSubs());
+        saveJson(NODES_JSON, nodes);
+        await mihomoApi('PUT', `/proxies/${GROUP_ENC}`, { name: parsed.name }).catch(() => {});
+        try { if (getClashVergeStatus().installed) syncClashVerge(); } catch {}
+        await probeAll(false);
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/delete-node', handler: async (data) => {
+        let nodes = loadNodes();
+        if (nodes.length <= 1 && !loadSubs().some((s) => s.enabled)) {
+          throw new Error('至少需要保留 1 个自建节点（或先添加外部订阅）');
+        }
+        nodes = nodes.filter((n) => n.name !== data?.name);
+        await applyAndReloadConfig(nodes, loadSubs());
+        saveJson(NODES_JSON, nodes);
+        delete geoCache[data?.name];
+        saveJson(GEO_CACHE_JSON, geoCache);
+        try { if (getClashVergeStatus().installed) syncClashVerge(); } catch {}
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/sub-add', handler: async (data) => {
+        const name = String(data?.name || '').trim() || `订阅-${Date.now().toString().slice(-4)}`;
+        const url = String(data?.url || '').trim();
+        if (!/^https?:\/\//i.test(url)) throw new Error('请输入有效的 http/https 订阅链接');
+        const subs = loadSubs().map((s) => ({ ...s, enabled: false }));
+        const id = `sub_${Date.now()}`;
+        subs.push({ id, name, url, enabled: true });
+        await applyAndReloadConfig(loadNodes(), subs);
+        saveJson(SUBS_JSON, subs);
+        await mihomoApi('PUT', '/providers/proxies/sub_active', null, 15000).catch(() => {});
+        await mihomoApi('GET', '/providers/proxies/sub_active/healthcheck', null, 10000).catch(() => {});
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/sub-switch', handler: async (data) => {
+        const subs = loadSubs().map((s) => ({ ...s, enabled: s.id === data?.id }));
+        await applyAndReloadConfig(loadNodes(), subs);
+        saveJson(SUBS_JSON, subs);
+        await mihomoApi('PUT', '/providers/proxies/sub_active', null, 15000).catch(() => {});
+        await mihomoApi('GET', '/providers/proxies/sub_active/healthcheck', null, 10000).catch(() => {});
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/sub-refresh', handler: async () => {
+        await mihomoApi('PUT', '/providers/proxies/sub_active', null, 15000);
+        await mihomoApi('GET', '/providers/proxies/sub_active/healthcheck', null, 10000).catch(() => {});
+        return await getFullStatus();
+      },
+    },
+    {
+      method: 'POST', path: '/api/sub-delete', handler: async (data) => {
+        let subs = loadSubs().filter((s) => s.id !== data?.id);
+        if (subs.length > 0 && !subs.some((s) => s.enabled)) subs[0].enabled = true;
+        await applyAndReloadConfig(loadNodes(), subs);
+        saveJson(SUBS_JSON, subs);
+        return await getFullStatus();
+      },
+    },
+    { method: 'GET', path: '/api/diagnostics', handler: async () => await runDiagnostics() },
+    {
+      method: 'POST', path: '/api/repair-shortcuts', handler: async () => {
+        const res = await repairShortcuts();
+        const status = await getFullStatus();
+        return { ...status, repairResult: res };
+      },
+    },
+    {
+      method: 'POST', path: '/api/clash-verge-sync', handler: async () => {
+        const cv = syncClashVerge();
+        const status = await getFullStatus();
+        return { ...status, clashVerge: cv };
+      },
+    },
+    {
+      method: 'POST', path: '/api/backup-export', handler: async (data) => {
+        return exportEncryptedBackup(data?.passphrase, Boolean(data?.includeCfConfig));
+      },
+    },
+    {
+      method: 'POST', path: '/api/backup-import', handler: async (data) => {
+        const res = await importEncryptedBackup(data?.backup, data?.passphrase);
+        const status = await getFullStatus();
+        return { ...status, importResult: res };
+      },
+    },
+    {
+      method: 'POST', path: '/api/service', handler: async (data) => {
+        const action = data?.action;
+        if (action === 'start') {
+          await execFileAsync('wscript.exe', [join(BASE_DIR, '1-启动独立代理后台.vbs')], { windowsHide: true });
+          await new Promise((r) => setTimeout(r, 1200));
+          await probeAll(false).catch(() => {});
+        } else if (action === 'stop') {
+          await execFileAsync('taskkill.exe', ['/F', '/IM', 'mihomo-google.exe'], { windowsHide: true }).catch(() => {});
+        } else if (action === 'restart') {
+          await execFileAsync('taskkill.exe', ['/F', '/IM', 'mihomo-google.exe'], { windowsHide: true }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 400));
+          await execFileAsync('wscript.exe', [join(BASE_DIR, '1-启动独立代理后台.vbs')], { windowsHide: true });
+          await new Promise((r) => setTimeout(r, 1200));
+          await probeAll(true).catch(() => {});
+        } else if (action === 'install') {
+          mkdirSync(BASE_DIR, { recursive: true });
+          if (existsSync(join(BASE_DIR, 'task-autoswitch.xml'))) {
+            await execFileAsync('schtasks.exe', ['/Create', '/TN', 'ClashGoogle-AutoSwitch', '/XML', join(BASE_DIR, 'task-autoswitch.xml'), '/F'], { windowsHide: true }).catch(() => {});
+          }
+          await repairShortcuts().catch(() => {});
+          await execFileAsync('wscript.exe', [join(BASE_DIR, '1-启动独立代理后台.vbs')], { windowsHide: true }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 1000));
+          await probeAll(true).catch(() => {});
+        } else if (action === 'uninstall') {
+          await execFileAsync('schtasks.exe', ['/Delete', '/TN', 'ClashGoogle-AutoSwitch', '/F'], { windowsHide: true }).catch(() => {});
+          await execFileAsync('taskkill.exe', ['/F', '/IM', 'mihomo-google.exe'], { windowsHide: true }).catch(() => {});
+        }
+        return await getFullStatus();
+      },
+    },
+  ];
+}
