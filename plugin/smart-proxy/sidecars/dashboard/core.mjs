@@ -1101,7 +1101,9 @@ export async function runDiagnostics() {
     mihomoInstalled: sys.installed,
     taskAutoSwitch: sys.taskRegistered,
     taskCfOptimize: sys.cfTaskRegistered,
+    agyRunning: sys.agyRunning,
     agyHooked: sys.agyHooked,
+    agyDetached: sys.agyDetached,
     google,
     shortcuts,
     clashVerge: cv,
@@ -1109,22 +1111,26 @@ export async function runDiagnostics() {
   };
 }
 
-let agyHookCache = { ts: 0, hooked: false };
-async function checkAgyProcessHooked() {
+let agyProcCache = { ts: 0, running: false, hooked: false };
+async function checkAgyProcessState() {
   if ((process.env.HTTP_PROXY || '').includes(String(MIXED_PORT)) || (process.env.HTTPS_PROXY || '').includes(String(MIXED_PORT))) {
-    return true;
+    return { running: true, hooked: true };
   }
-  if (Date.now() - agyHookCache.ts < 8000) return agyHookCache.hooked;
+  if (Date.now() - agyProcCache.ts < 8000) {
+    return { running: agyProcCache.running, hooked: agyProcCache.hooked };
+  }
   try {
     const { stdout } = await execFileAsync('powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-      `$p = Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*${MIXED_PORT}*' } | Select-Object -First 1; if ($p) { 'YES' } else { 'NO' }`,
+      `$all = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue); if ($all.Count -eq 0) { 'NONE' } elseif ($all | Where-Object { $_.CommandLine -like '*${MIXED_PORT}*' } | Select-Object -First 1) { 'HOOKED' } else { 'DETACHED' }`,
     ], { windowsHide: true, timeout: 3500 });
-    const hooked = String(stdout || '').trim() === 'YES';
-    agyHookCache = { ts: Date.now(), hooked };
-    return hooked;
+    const res = String(stdout || '').trim();
+    const running = res === 'HOOKED' || res === 'DETACHED';
+    const hooked = res === 'HOOKED';
+    agyProcCache = { ts: Date.now(), running, hooked };
+    return { running, hooked };
   } catch {
-    return agyHookCache.hooked;
+    return { running: agyProcCache.running, hooked: agyProcCache.hooked };
   }
 }
 
@@ -1132,7 +1138,10 @@ export async function checkSystemState() {
   const installed = existsSync(MIHOMO_EXE) && existsSync(CONFIG_YAML);
   let taskRegistered = false;
   let cfTaskRegistered = false;
-  const agyHooked = await checkAgyProcessHooked();
+  const agy = await checkAgyProcessState();
+  const agyRunning = agy.running;
+  const agyHooked = agy.hooked;
+  const agyDetached = agyRunning && !agyHooked;
   try {
     await execFileAsync('schtasks.exe', ['/Query', '/TN', 'ClashGoogle-AutoSwitch'], { windowsHide: true });
     taskRegistered = true;
@@ -1141,7 +1150,7 @@ export async function checkSystemState() {
     await execFileAsync('schtasks.exe', ['/Query', '/TN', 'ClashGoogle-CFOptimize'], { windowsHide: true });
     cfTaskRegistered = true;
   } catch {}
-  return { installed, taskRegistered, cfTaskRegistered, agyHooked };
+  return { installed, taskRegistered, cfTaskRegistered, agyRunning, agyHooked, agyDetached };
 }
 
 export async function ensureStandaloneConsole() {
@@ -1326,7 +1335,7 @@ export async function getFullStatus() {
   const hasCfOptScript = existsSync(join(BASE_DIR, 'cf-optimize.ps1'));
 
   return {
-    version: '2.0.0',
+    version: '2.0.1',
     baseDir: BASE_DIR,
     consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
     bootstrapMode,
@@ -1479,6 +1488,17 @@ export function getApiRoutes() {
         const res = await repairShortcuts();
         const status = await getFullStatus();
         return { ...status, repairResult: res };
+      },
+    },
+    {
+      method: 'POST', path: '/api/relaunch-agy', handler: async () => {
+        await repairShortcuts().catch(() => {});
+        const launcher = join(BASE_DIR, '3-启动Antigravity(独立通道).vbs');
+        if (!existsSync(launcher)) throw new Error('未找到 3-启动Antigravity(独立通道).vbs');
+        spawn('wscript.exe', [launcher], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        appendLog('[反重力重挂] 已触发一键重启 Antigravity 重新接入 17897 独立通道');
+        agyProcCache = { ts: 0, running: false, hooked: false };
+        return { ok: true };
       },
     },
     {

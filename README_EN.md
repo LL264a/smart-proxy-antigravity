@@ -21,7 +21,7 @@ A zero-DLL-injection, completely isolated dedicated proxy & automated self-heali
 | :--- | :--- |
 | **Custom Nodes + US/JP Clean Fallback** | Paste `trojan://`, `vless://`, `ss://` links directly; external Clash subscriptions are automatically filtered via regex to retain **US & Japan nodes only** |
 | **60s Runtime Watchdog** | Cross-process lock + 2-strike confirmation; auto-fails over within 1s (`Tier 1 Custom → Tier 2 Custom → US/JP Subscription Fallback`) |
-| **Dual-Layer Autostart & Self-Healing** | Scheduled Task (Logon + Network Change + Sleep/Wake) + User Startup Folder shortcut (no Admin needed); auto-repairs `Antigravity.lnk` after official client updates |
+| **Dual-Layer Autostart & Update Detach Alert** | Scheduled Task (Logon + Network Change + Sleep/Wake) + User Startup Folder shortcut (no Admin needed); auto-repairs `Antigravity.lnk` after updates and immediately alerts via amber tray icon + 1-click relaunch if an auto-updated Antigravity process detaches from `17897` |
 | **Clash Verge Anti-Conflict Sync** | Detects Clash Verge TUN mode and non-destructively injects `mihomo-google.exe` + all custom node IPs/domains into `Script.js` (with `.bak` backup) |
 | **Encrypted Migration (`.spbak`)** | Password-encrypted cross-PC backup/restore (`scrypt` + `AES-256-GCM`) using built-in `node:crypto` |
 | **Dynamic Cloudflare IP Optimizer** | `cf-optimize.ps1` optimizes dynamic CF nodes locally (optional `cf-config.json` for OpenWrt/OpenClash router `nftables` hot-bypass) |

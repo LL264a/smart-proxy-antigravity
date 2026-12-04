@@ -267,6 +267,10 @@
     </div>
 
     <div id="bootstrap-banner" class="banner hidden"></div>
+    <div id="detach-banner" class="banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <span>⚠️ 检测到 Antigravity 当前进程脱离了 17897 独立通道（通常是官方自动更新后重启导致）</span>
+      <button class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
+    </div>
 
     <!-- 当前生效出口卡片 -->
     <div class="card">
@@ -669,10 +673,18 @@
           ? `<span class="check-chip ok">✅ Clash Verge防冲突已同步</span>`
           : `<span class="check-chip warn">⚠️ Clash Verge待同步 (${cv.missingCount}项)</span>`;
 
+      const agyChip = sys.agyDetached
+        ? `<span class="check-chip warn">⚠️ 反重力脱轨(未挂17897)</span>`
+        : sys.agyHooked
+          ? `<span class="check-chip ok">✅ 17897已挂载</span>`
+          : `<span class="check-chip">ℹ️ 反重力未打开</span>`;
+      const detachBanner = document.getElementById('detach-banner');
+      if (detachBanner) detachBanner.classList.toggle('hidden', !sys.agyDetached);
+
       document.getElementById('sys-checks').innerHTML = `
         <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
         <span class="check-chip ${sys.taskRegistered ? 'ok' : 'warn'}">${sys.taskRegistered ? '✅' : '⚠️'} 切网自愈触发器</span>
-        <span class="check-chip ${sys.agyHooked ? 'ok' : ''}">${sys.agyHooked ? '✅' : 'ℹ️'} 17897挂载</span>
+        ${agyChip}
         ${wdChip}
         ${cvChip}
       `;
@@ -778,6 +790,16 @@
         showToast(res.repairResult?.output || '桌面与开始菜单快捷方式已修复！');
       } catch (e) {
         showToast('修复失败: ' + e.message);
+      }
+    }
+
+    async function doRelaunchAgy() {
+      if (!confirm('将关闭脱离代理的 Antigravity 窗口，并通过 17897 独立通道重新启动，确定吗？')) return;
+      try {
+        await apiCall('/api/relaunch-agy', 'POST', {});
+        showToast('正在通过 17897 独立通道重启 Antigravity...');
+      } catch (e) {
+        showToast('重启失败: ' + e.message);
       }
     }
 

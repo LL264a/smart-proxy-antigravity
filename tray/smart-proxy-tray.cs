@@ -59,7 +59,10 @@ namespace SmartProxyTray
         private Icon _iconGreen;
         private Icon _iconAmber;
         private Icon _iconRed;
+        private Font _fontNormal;
+        private Font _fontBold;
         private string _lastState = "";
+        private bool _lastAgyDetached = false;
         private long _lastFailoverNotifiedAt = 0;
         private int _polling = 0;
 
@@ -75,7 +78,9 @@ namespace SmartProxyTray
 
             _menu = new ContextMenuStrip();
             _menu.ShowImageMargin = false;
-            _menu.Font = new Font("Microsoft YaHei UI", 9.5f);
+            _fontNormal = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+            _fontBold   = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _menu.Font = _fontNormal;
 
             _miStatus = new ToolStripMenuItem("检测代理状态中...");
             _miStatus.Enabled = false;
@@ -83,7 +88,7 @@ namespace SmartProxyTray
             _miDetail.Enabled = false;
 
             _miOpenConsole = new ToolStripMenuItem("🌐 打开独立控制台 (127.0.0.1:19091)", null, OnOpenConsole);
-            _miOpenConsole.Font = new Font(_menu.Font, FontStyle.Bold);
+            _miOpenConsole.Font = _fontBold;
 
             _miLaunchAgy = new ToolStripMenuItem("🚀 启动 Antigravity (独立通道)", null, OnLaunchAgy);
             _miAutoSwitch = new ToolStripMenuItem("⚡ 立即智能选优", null, OnAutoSwitch);
@@ -190,6 +195,7 @@ namespace SmartProxyTray
             bool hasCfScript = File.Exists(Path.Combine(_baseDir, "cf-optimize.ps1"));
             bool cvInstalled = false;
             bool cvSynced = true;
+            bool agyDetached = false;
             string balloonTitle = null;
             string balloonText = null;
 
@@ -202,6 +208,9 @@ namespace SmartProxyTray
                 bool running = GetBool(d, "running", false);
                 string activeNow = GetStr(d, "activeNow", "--");
                 string bootstrapMode = GetStr(d, "bootstrapMode", "normal");
+
+                var sys = GetDict(d, "sys");
+                agyDetached = GetBool(sys, "agyDetached", false);
 
                 var activeItem = GetDict(d, "activeItem");
                 int delay = GetInt(activeItem, "delay", 0);
@@ -252,6 +261,19 @@ namespace SmartProxyTray
                     detailLine = "打开 19091 导入节点或 .spbak 迁移包";
                     tooltip = Truncate63("Smart Proxy [首次接力]\n打开 19091 导入节点");
                 }
+                else if (agyDetached)
+                {
+                    state = "amber";
+                    string delayStr = delay > 0 ? (delay + "ms") : "在线";
+                    statusLine = "🟡 反重力脱轨: 当前窗口未走 17897 通道";
+                    detailLine = "代理正常(" + activeNow + " " + delayStr + ") · 点下方一键重启重挂";
+                    tooltip = Truncate63("Smart Proxy [反重力脱轨]\n升级丢失17897 · 点击一键重挂");
+                    if (!_lastAgyDetached)
+                    {
+                        balloonTitle = "检测到 Antigravity 脱离 17897 通道";
+                        balloonText = "可能是官方自动更新后重启导致。点击托盘菜单「重启 Antigravity 接入独立通道」即可 1 秒恢复。";
+                    }
+                }
                 else if ((delay >= 800) || (cvInstalled && !cvSynced))
                 {
                     state = "amber";
@@ -295,6 +317,7 @@ namespace SmartProxyTray
                 balloonText = statusLine;
             }
             _lastState = state;
+            _lastAgyDetached = agyDetached;
 
             try
             {
@@ -304,13 +327,15 @@ namespace SmartProxyTray
                     _tray.Text = Truncate63(tooltip);
                     _miStatus.Text = statusLine;
                     _miDetail.Text = detailLine;
+                    _miLaunchAgy.Text = agyDetached ? "⚠️ 重启 Antigravity 接入独立通道 (检测到脱轨!)" : "🚀 启动 Antigravity (独立通道)";
+                    _miLaunchAgy.Font = agyDetached ? _fontBold : _fontNormal;
                     _miCfOpt.Visible = hasCfScript;
                     _miSyncCv.Visible = cvInstalled;
                     _miSyncCv.Text = cvSynced ? "🛡️ 重同步 Clash Verge 防冲突" : "⚠️ 一键同步 Clash Verge 防冲突";
 
                     if (!string.IsNullOrEmpty(balloonTitle))
                     {
-                        _tray.ShowBalloonTip(3500, balloonTitle, balloonText ?? "", state == "red" ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                        _tray.ShowBalloonTip(4000, balloonTitle, balloonText ?? "", (state == "red" || agyDetached) ? ToolTipIcon.Warning : ToolTipIcon.Info);
                     }
                 }));
             }
@@ -335,7 +360,13 @@ namespace SmartProxyTray
 
         private void OnLaunchAgy(object sender, EventArgs e)
         {
-            RunHidden("wscript.exe", "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"");
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                RunHiddenAndWait("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(_baseDir, "auto-switch.ps1") + "\" -RepairShortcutsOnly");
+                RunHidden("wscript.exe", "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"");
+                Thread.Sleep(2500);
+                TriggerPoll();
+            });
         }
 
         private void OnAutoSwitch(object sender, EventArgs e)
