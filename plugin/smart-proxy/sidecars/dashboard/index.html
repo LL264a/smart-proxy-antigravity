@@ -739,7 +739,9 @@
         const res = await apiCall('/api/cf-optimize', 'POST', { force: false });
         render(res);
         const cf = res.cfResult;
-        if (cf) {
+        if (cf && cf.ok === false) {
+          showToast(cf.reason || 'CF 优选未测出可用 IP');
+        } else if (cf) {
           showToast(cf.switched
             ? `已更新「${cf.targetNode}」为 ${cf.activeIp} (${cf.bestPingMs}ms · ${cf.bestSpeedMB} MB/s)！`
             : `「${cf.targetNode}」当前 ${cf.activeIp} 已足够快 (${cf.curPingMs}ms · ${cf.curSpeedMB} MB/s)`);

@@ -164,7 +164,7 @@ TEST_LIST=$(printf "%s\n%s\n" "$CUR" "$TOP" | awk 'NF && !seen[$0]++')
 for ip in $TEST_LIST; do
   lat=$(awk -v target="$ip" '$2==target {print $1; exit}' "$TMP_P1")
   [ -z "$lat" ] && lat=9999
-  sp=$(curl -s -o /dev/null --connect-timeout 3 -m 4 --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null)
+  sp=$(curl -s --http1.1 -o /dev/null --connect-timeout 3 -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Referer: https://speed.cloudflare.com/" --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null)
   sc=$(echo "$sp" | awk '{print $1}')
   bps=$(echo "$sp" | awk '{print $2}')
   sz=$(echo "$sp" | awk '{print $3}')
@@ -190,9 +190,10 @@ rm -f "$TMP_P1"
             }
         }
     } else {
+        $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         $p1 = @()
         foreach ($ip in $candidates) {
-            $out = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 2 --max-time 3 --resolve "${sniHost}:${dynPort}:${ip}" -w "%{http_code} %{time_connect}" "https://${sniHost}:${dynPort}/"
+            $out = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 2 --max-time 3 -A $ua --resolve "${sniHost}:${dynPort}:${ip}" -w "%{http_code} %{time_connect}" "https://${sniHost}:${dynPort}/"
             $pts = $out -split " "
             if ($pts.Count -ge 2 -and $pts[0] -ne "000") {
                 $p1 += [pscustomobject]@{ IP = $ip; PingMs = [int]([double]$pts[1] * 1000) }
@@ -203,11 +204,19 @@ rm -f "$TMP_P1"
         foreach ($ip in ($topIps | Select-Object -Unique)) {
             $latObj = $p1 | Where-Object { $_.IP -eq $ip } | Select-Object -First 1
             $lat = if ($latObj) { $latObj.PingMs } else { 9999 }
-            $sp = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 3 --max-time 5 --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=15000000"
+            $sp = & curl.exe -sk --ssl-no-revoke --http1.1 -o NUL --noproxy "*" --connect-timeout 3 --max-time 5 -A $ua -H "Referer: https://speed.cloudflare.com/" --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=15000000"
             $pts = $sp -split " "
             $sc = if ($pts.Count -ge 1) { [int]$pts[0] } else { 0 }
             $bps = if ($pts.Count -ge 2) { [double]$pts[1] } else { 0 }
             $sz = if ($pts.Count -ge 3) { [long]$pts[2] } else { 0 }
+            # Fallback to cdnjs.cloudflare.com if speed.cloudflare.com ever returns non-200
+            if ($sc -ne 200) {
+                $sp2 = & curl.exe -sk --ssl-no-revoke --http1.1 -o NUL --noproxy "*" --connect-timeout 3 --max-time 5 -A $ua --resolve "cdnjs.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.0/min/vs/editor/editor.main.js"
+                $pts2 = $sp2 -split " "
+                if ($pts2.Count -ge 3 -and [int]$pts2[0] -eq 200) {
+                    $sc = 200; $bps = [double]$pts2[1]; $sz = [long]$pts2[2]
+                }
+            }
             $results += [pscustomobject]@{
                 IP      = $ip
                 PingMs  = $lat
@@ -221,7 +230,12 @@ rm -f "$TMP_P1"
     $valid = @($results | Where-Object { $_.PingMs -lt 800 -and $_.Http -eq 200 -and $_.SpeedMB -gt 0.2 })
     if ($valid.Count -eq 0) {
         Write-Log "本轮未测出可用动态优选IP，保持 $($dynNode.name) [$currentDyn]"
-        Write-Output "未测出有效优选IP，保持当前 [$currentDyn]"
+        $failObj = [pscustomobject]@{
+            ok = $false; atHome = $atHome; targetNode = [string]$dynNode.name; fixedIp = $fixedIp;
+            switched = $false; previousIp = $currentDyn; activeIp = $currentDyn;
+            reason = "本轮未测出可用优选IP（请检查网络），保持当前 [$currentDyn]"
+        }
+        Write-Output ($failObj | ConvertTo-Json -Compress)
         exit 0
     }
 
