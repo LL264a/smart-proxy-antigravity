@@ -226,6 +226,36 @@
     .diag-row { display: flex; justify-content: space-between; gap: 8px; font-family: Consolas, "Microsoft YaHei", monospace; }
     .action-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 
+    .cf-meta { font-size: 11.5px; color: var(--sp-muted); line-height: 1.4; }
+    .cf-loading {
+      padding: 8px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      background: var(--sp-primary-bg); color: var(--sp-primary); border: 1px dashed var(--sp-primary);
+    }
+    .cf-list { display: flex; flex-direction: column; gap: 5px; }
+    .cf-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 7px 10px; border-radius: 8px; border: 1px solid var(--sp-border);
+      background: var(--sp-subtle); transition: all 0.12s;
+    }
+    .cf-row.active { border-color: var(--sp-primary); background: var(--sp-primary-bg); }
+    .cf-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .cf-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .cf-rank {
+      font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+      background: var(--sp-card); border: 1px solid var(--sp-border); color: var(--sp-fg2);
+      font-family: Consolas, ui-monospace, monospace;
+    }
+    .cf-rank.top1 { background: var(--green-bg); color: var(--green); border-color: rgba(22, 163, 74, 0.35); }
+    .cf-ip { font-family: Consolas, ui-monospace, monospace; font-weight: 700; font-size: 12.5px; color: var(--sp-fg); }
+    .cf-speed {
+      font-family: Consolas, ui-monospace, monospace; font-weight: 700; font-size: 11.5px;
+      color: var(--sp-fg); min-width: 72px; text-align: right;
+    }
+    .cf-active-pill {
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 5px;
+      background: var(--green-bg); color: var(--green); white-space: nowrap;
+    }
+
     .log-box {
       font-family: Consolas, "Microsoft YaHei", ui-monospace, monospace;
       font-size: 11.5px;
@@ -292,7 +322,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end">
             <button id="btn-probe" class="btn btn-sm btn-primary" onclick="doProbe(false)">⚡ 刷新延迟</button>
-            <button id="btn-cf-opt" class="btn btn-sm" onclick="doCfOptimize()" title="优选最快动态 CF IP（严格不动固定主力）">🎯 优选 CF</button>
+            <button id="btn-cf-opt" class="btn btn-sm" onclick="doCfOptimize()" title="测速优选最快的 5 个 CF IP 并应用到动态节点（固定主力永不改动）">🎯 优选 CF</button>
             <button id="btn-auto-probe" class="btn btn-sm btn-auto-on" onclick="toggleAutoProbe()" title="开启后每30秒自动刷新所有节点延迟">⏱ 自动: 30s</button>
           </div>
         </div>
@@ -312,6 +342,22 @@
           <span id="m-conns" class="metric-val">0 条</span>
         </div>
       </div>
+    </div>
+
+    <!-- CF 动态 IP 优选榜（Top 5） -->
+    <div id="cf-card" class="card hidden">
+      <div class="sec-header">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>🎯 CF 优选 IP 榜（Top 5）</span>
+          <span id="cf-target-badge" class="ver-badge">VU-ESACF动态</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:5px">
+          <button id="btn-cf-retest" class="btn btn-sm btn-primary" onclick="doCfOptimize()">🔄 重新测速</button>
+          <button id="btn-cf-toggle" class="btn btn-sm" onclick="toggleCfCard()">收起</button>
+        </div>
+      </div>
+      <div id="cf-meta" class="cf-meta"></div>
+      <div id="cf-body"></div>
     </div>
 
     <!-- 板块一：自建专属节点 -->
@@ -402,6 +448,11 @@
     const isStandalone = Boolean(window.__SP_STANDALONE__ || !window.sidecar?.fetch);
     let subDrawerOpen = true;
     let isProbingUi = false;
+    let cfExpanded = true;
+    let isCfTesting = false;
+    let applyingCfIp = '';
+    let latestCfData = null;
+    let lastStatusSnapshot = null;
     const AUTO_PROBE_MS = 30000;
     let autoProbeEnabled = localStorage.getItem('sp_auto_probe') !== '0';
     let autoProbeTimer = null;
@@ -516,7 +567,87 @@
       document.getElementById('sub-drawer').classList.toggle('hidden', !subDrawerOpen);
     }
 
+    function toggleCfCard() {
+      cfExpanded = !cfExpanded;
+      renderCfCard(lastStatusSnapshot);
+    }
+
+    function renderCfCard(st) {
+      const card = document.getElementById('cf-card');
+      if (!card) return;
+      const hasScript = st ? Boolean(st.hasCfOptScript) : true;
+      const cf = latestCfData;
+      const list = Array.isArray(cf?.topList) ? cf.topList : [];
+      if (!hasScript || (!isCfTesting && list.length === 0)) {
+        card.classList.add('hidden');
+        return;
+      }
+      card.classList.remove('hidden');
+
+      const badge = document.getElementById('cf-target-badge');
+      if (badge) badge.textContent = cf?.targetNode || '动态 CF 节点';
+
+      const retestBtn = document.getElementById('btn-cf-retest');
+      if (retestBtn) {
+        retestBtn.disabled = isCfTesting || Boolean(applyingCfIp);
+        retestBtn.textContent = isCfTesting ? '⏳ 测速中...' : '🔄 重新测速';
+      }
+      const togBtn = document.getElementById('btn-cf-toggle');
+      if (togBtn) togBtn.textContent = cfExpanded ? '收起' : '展开';
+
+      const metaEl = document.getElementById('cf-meta');
+      if (metaEl) {
+        if (isCfTesting) {
+          metaEl.textContent = '正在测速筛选最快的 5 个 CF IP（约 20 秒），测完会自动切到第 1 名，也可在下方手动点选...';
+        } else if (cf) {
+          const parts = [];
+          if (cf.testedAt) parts.push(`测速: ${cf.testedAt.slice(5, 16)}`);
+          if (cf.envMode) parts.push(cf.envMode);
+          const liveTarget = (st?.nodes || []).find((n) => n.name === cf.targetNode);
+          if (liveTarget?.delay) parts.push(`当前 Google 延迟 ${liveTarget.delay}ms`);
+          if (cf.fixedIp) parts.push(`固定主力 ${cf.fixedNode || '主节点'}(${cf.fixedIp}) 保持不动`);
+          metaEl.textContent = parts.join(' · ');
+        }
+      }
+
+      const bodyEl = document.getElementById('cf-body');
+      if (!bodyEl) return;
+      bodyEl.classList.toggle('hidden', !cfExpanded);
+      if (!cfExpanded) return;
+
+      const loadingHtml = isCfTesting
+        ? '<div class="cf-loading" style="margin-bottom:6px">⏳ 正在从候选池实测延迟与下载速度，请稍候...</div>'
+        : '';
+
+      const activeIp = cf?.activeIp || '';
+      const rowsHtml = list.length ? `<div class="cf-list" style="${isCfTesting ? 'opacity:0.55' : ''}">${list.map((item, idx) => {
+        const isActive = item.ip === activeIp;
+        const busy = isCfTesting || Boolean(applyingCfIp);
+        const speedStr = Number(item.speedMB || 0).toFixed(2);
+        const pingVal = Number(item.pingMs || 0);
+        return `
+          <div class="cf-row ${isActive ? 'active' : ''}">
+            <div class="cf-left">
+              <span class="cf-rank ${idx === 0 ? 'top1' : ''}">#${idx + 1}</span>
+              <span class="cf-ip">${escapeHtml(item.ip)}</span>
+            </div>
+            <div class="cf-right">
+              <span class="delay-badge ${delayClass(pingVal)}" style="font-size:11px;padding:1px 6px">${pingVal ? pingVal + ' ms' : '--'}</span>
+              <span class="cf-speed">${speedStr} MB/s</span>
+              ${isActive
+                ? '<span class="cf-active-pill">✅ 当前使用</span>'
+                : `<button class="btn btn-sm" ${busy ? 'disabled' : ''} onclick="applyCfIp('${escapeJs(item.ip)}')">${applyingCfIp === item.ip ? '切换中...' : '应用此 IP'}</button>`}
+            </div>
+          </div>
+        `;
+      }).join('')}</div>` : '';
+
+      bodyEl.innerHTML = loadingHtml + rowsHtml;
+    }
+
     function render(st) {
+      lastStatusSnapshot = st;
+      if (st && st.cfLastResult) latestCfData = st.cfLastResult;
       const pill = document.getElementById('run-pill');
       const runText = document.getElementById('run-text');
       pill.className = 'status-pill ' + (st.running ? 'status-on' : 'status-off');
@@ -535,6 +666,7 @@
 
       const cfBtn = document.getElementById('btn-cf-opt');
       if (cfBtn) cfBtn.classList.toggle('hidden', !st.hasCfOptScript);
+      renderCfCard(st);
 
       const act = st.activeItem || {};
       const geo = act.geo || {};
@@ -732,26 +864,64 @@
     }
 
     async function doCfOptimize() {
+      if (isCfTesting || applyingCfIp) return;
+      isCfTesting = true;
+      cfExpanded = true;
       const btn = document.getElementById('btn-cf-opt');
       if (btn) { btn.disabled = true; btn.textContent = '⏳ 优选中...'; }
-      showToast('正在优选动态 CF IP（约 20 秒，固定主力绝不改动）...');
+      renderCfCard(lastStatusSnapshot);
+      showToast('正在测速筛选最快的 5 个 CF IP（约 20 秒）...');
       try {
-        const res = await apiCall('/api/cf-optimize', 'POST', { force: false });
+        const res = await apiCall('/api/cf-optimize', 'POST', { force: true });
+        isCfTesting = false;
+        if (res.cfResult && res.cfResult.ok !== false) latestCfData = res.cfResult;
         render(res);
         const cf = res.cfResult;
         if (cf && cf.ok === false) {
           showToast(cf.reason || 'CF 优选未测出可用 IP');
         } else if (cf) {
+          const gTxt = cf.googleDelayMs ? ` · Google ${cf.googleDelayMs}ms` : '';
           showToast(cf.switched
-            ? `已更新「${cf.targetNode}」为 ${cf.activeIp} (${cf.bestPingMs}ms · ${cf.bestSpeedMB} MB/s)！`
-            : `「${cf.targetNode}」当前 ${cf.activeIp} 已足够快 (${cf.curPingMs}ms · ${cf.curSpeedMB} MB/s)`);
+            ? `已更新「${cf.targetNode}」为第 1 名 ${cf.activeIp} (${cf.bestPingMs}ms · ${Number(cf.bestSpeedMB).toFixed(2)} MB/s${gTxt})`
+            : `「${cf.targetNode}」当前 ${cf.activeIp} 已是第 1 名 (${cf.bestPingMs}ms · ${Number(cf.bestSpeedMB).toFixed(2)} MB/s${gTxt})`);
         } else {
           showToast('CF 优选测速完成');
         }
       } catch (e) {
+        isCfTesting = false;
+        renderCfCard(lastStatusSnapshot);
         showToast('CF 优选失败: ' + e.message);
       } finally {
+        isCfTesting = false;
         if (btn) { btn.disabled = false; btn.textContent = '🎯 优选 CF'; }
+        renderCfCard(lastStatusSnapshot);
+      }
+    }
+
+    async function applyCfIp(ip) {
+      if (!ip || isCfTesting || applyingCfIp) return;
+      applyingCfIp = ip;
+      renderCfCard(lastStatusSnapshot);
+      showToast(`正在切换动态节点 IP 为 ${ip}...`);
+      try {
+        const res = await apiCall('/api/cf-apply-ip', 'POST', { ip });
+        applyingCfIp = '';
+        if (res.cfResult && res.cfResult.ok !== false) latestCfData = res.cfResult;
+        render(res);
+        const cf = res.cfResult;
+        if (cf && cf.ok === false) {
+          showToast(cf.reason || '应用 IP 失败');
+        } else if (cf) {
+          const gTxt = cf.googleDelayMs ? `（实测 Google ${cf.googleDelayMs}ms）` : '';
+          showToast(`已将「${cf.targetNode}」切换为 ${cf.activeIp}${gTxt}`);
+        } else {
+          showToast(`已切换为 ${ip}`);
+        }
+      } catch (e) {
+        applyingCfIp = '';
+        renderCfCard(lastStatusSnapshot);
+        const hint = /404|Not Found/i.test(e.message) ? '（重启侧边栏或访问 http://127.0.0.1:19091 即可使用）' : '';
+        showToast('切换 IP 失败: ' + e.message + hint);
       }
     }
 

@@ -45,6 +45,7 @@ export const SUBS_JSON = join(BASE_DIR, 'subscriptions.json');
 export const GEO_CACHE_JSON = join(BASE_DIR, 'geo-cache.json');
 export const MODE_JSON = join(BASE_DIR, 'mode.json');
 export const CF_CONFIG_JSON = join(BASE_DIR, 'cf-config.json');
+export const CF_LAST_RESULT_JSON = join(BASE_DIR, 'cf-last-result.json');
 export const WATCHDOG_LOCK = join(BASE_DIR, 'watchdog.lock');
 export const WATCHDOG_STATE_JSON = join(BASE_DIR, 'watchdog-state.json');
 export const AUTO_LOG = join(BASE_DIR, 'auto-switch.log');
@@ -1333,6 +1334,7 @@ export async function getFullStatus() {
   }
 
   const hasCfOptScript = existsSync(join(BASE_DIR, 'cf-optimize.ps1'));
+  const cfLastResult = normalizeCfResult(loadJson(CF_LAST_RESULT_JSON, null), nodes);
 
   return {
     version: '2.0.1',
@@ -1351,9 +1353,73 @@ export async function getFullStatus() {
     clashVerge,
     watchdog,
     hasCfOptScript,
+    cfLastResult,
     probing: Boolean(probingPromise),
     lastProbeAt,
   };
+}
+
+function normalizeCfResult(raw, nodes = []) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawTop = Array.isArray(raw.topList) ? raw.topList : (raw.topList ? [raw.topList] : []);
+  const topList = rawTop
+    .map((item) => ({
+      ip: String(item?.IP || item?.ip || '').trim(),
+      pingMs: Number(item?.PingMs ?? item?.pingMs ?? 0),
+      speedMB: Number(item?.SpeedMB ?? item?.speedMB ?? 0),
+    }))
+    .filter((x) => x.ip);
+  const targetNode = String(raw.targetNode || '');
+  const liveNode = nodes.find((n) => n.name === targetNode);
+  const activeIp = liveNode?.server ? String(liveNode.server) : String(raw.activeIp || '');
+  return {
+    ok: raw.ok !== false,
+    atHome: Boolean(raw.atHome),
+    envMode: String(raw.envMode || (raw.atHome ? '路由器WAN直测' : '本机直测')),
+    testedAt: String(raw.testedAt || ''),
+    appliedAt: String(raw.appliedAt || ''),
+    targetNode,
+    fixedNode: String(raw.fixedNode || ''),
+    fixedIp: String(raw.fixedIp || ''),
+    switched: Boolean(raw.switched),
+    previousIp: String(raw.previousIp || ''),
+    activeIp,
+    reason: String(raw.reason || ''),
+    bestIp: String(raw.bestIp || topList[0]?.ip || ''),
+    bestPingMs: Number(raw.bestPingMs ?? topList[0]?.pingMs ?? 0),
+    bestSpeedMB: Number(raw.bestSpeedMB ?? topList[0]?.speedMB ?? 0),
+    curPingMs: Number(raw.curPingMs ?? 0),
+    curSpeedMB: Number(raw.curSpeedMB ?? 0),
+    topList,
+  };
+}
+
+async function runCfOptimizeScript(extraArgs = [], timeout = 120000) {
+  const cfScript = join(BASE_DIR, 'cf-optimize.ps1');
+  if (!existsSync(cfScript)) throw new Error('未找到 cf-optimize.ps1');
+  const args = [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', cfScript,
+    ...extraArgs,
+  ];
+  const { stdout } = await execFileAsync('powershell.exe', args, { windowsHide: true, timeout });
+  const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  let rawResult = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { rawResult = JSON.parse(lines[i]); break; } catch {}
+  }
+  const nodesAfter = loadNodes();
+  const cfResult = normalizeCfResult(rawResult, nodesAfter);
+  try {
+    if (cfResult?.switched && getClashVergeStatus().installed) syncClashVerge();
+  } catch {}
+  await probeAll(false).catch(() => {});
+  const status = await getFullStatus();
+  if (cfResult && cfResult.targetNode) {
+    const matched = (status.nodes || []).find((n) => n.name === cfResult.targetNode);
+    if (matched?.delay) cfResult.googleDelayMs = matched.delay;
+  }
+  return { ...status, cfResult };
 }
 
 // Unified API Route Table (shared by SidecarApp and Standalone Web Console)
@@ -1368,25 +1434,18 @@ export function getApiRoutes() {
     },
     {
       method: 'POST', path: '/api/cf-optimize', handler: async (data) => {
-        const cfScript = join(BASE_DIR, 'cf-optimize.ps1');
-        if (!existsSync(cfScript)) throw new Error('未找到 cf-optimize.ps1');
-        const args = [
-          '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-          '-File', cfScript,
-        ];
-        if (data && data.force) args.push('-Force');
-        const { stdout } = await execFileAsync('powershell.exe', args, { windowsHide: true, timeout: 120000 });
-        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
-        let cfResult = null;
-        for (let i = lines.length - 1; i >= 0; i--) {
-          try { cfResult = JSON.parse(lines[i]); break; } catch {}
+        const extraArgs = [];
+        if (data && data.force) extraArgs.push('-Force');
+        return await runCfOptimizeScript(extraArgs, 120000);
+      },
+    },
+    {
+      method: 'POST', path: '/api/cf-apply-ip', handler: async (data) => {
+        const ip = String(data?.ip || '').trim();
+        if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || /^(10\.|127\.|192\.168\.|169\.254\.|198\.18\.|0\.|224\.|240\.)/.test(ip)) {
+          throw new Error(`无效的公网 IPv4 地址: ${ip}`);
         }
-        try {
-          if (cfResult?.switched && getClashVergeStatus().installed) syncClashVerge();
-        } catch {}
-        await probeAll(false).catch(() => {});
-        const status = await getFullStatus();
-        return { ...status, cfResult };
+        return await runCfOptimizeScript(['-ApplyIp', ip], 35000);
       },
     },
     {
