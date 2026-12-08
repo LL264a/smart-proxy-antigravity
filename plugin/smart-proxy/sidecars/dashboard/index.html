@@ -247,6 +247,11 @@
     }
     .cf-rank.top1 { background: var(--green-bg); color: var(--green); border-color: rgba(22, 163, 74, 0.35); }
     .cf-ip { font-family: Consolas, ui-monospace, monospace; font-weight: 700; font-size: 12.5px; color: var(--sp-fg); }
+    .cf-colo {
+      font-size: 10.5px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+      background: var(--sp-card); border: 1px solid var(--sp-border); color: var(--sp-fg2);
+      white-space: nowrap;
+    }
     .cf-speed {
       font-family: Consolas, ui-monospace, monospace; font-weight: 700; font-size: 11.5px;
       color: var(--sp-fg); min-width: 72px; text-align: right;
@@ -567,6 +572,19 @@
       document.getElementById('sub-drawer').classList.toggle('hidden', !subDrawerOpen);
     }
 
+    function formatCfColo(code) {
+      const c = String(code || '').toUpperCase();
+      if (!c || c === '---') return '';
+      const map = {
+        SJC: 'SJC 圣何塞', SEA: 'SEA 西雅图', LAX: 'LAX 洛杉矶', SFO: 'SFO 旧金山',
+        PDX: 'PDX 波特兰', DFW: 'DFW 达拉斯', ORD: 'ORD 芝加哥', IAD: 'IAD 美东',
+        EWR: 'EWR 纽约', NRT: 'NRT 东京', KIX: 'KIX 大阪', HKG: 'HKG 香港',
+        SIN: 'SIN 新加坡', ICN: 'ICN 首尔', TPE: 'TPE 台北', FRA: 'FRA 法兰克福',
+        AMS: 'AMS 荷兰', LHR: 'LHR 伦敦', CDG: 'CDG 巴黎',
+      };
+      return map[c] || c;
+    }
+
     function toggleCfCard() {
       cfExpanded = !cfExpanded;
       renderCfCard(lastStatusSnapshot);
@@ -625,14 +643,17 @@
         const busy = isCfTesting || Boolean(applyingCfIp);
         const speedStr = Number(item.speedMB || 0).toFixed(2);
         const pingVal = Number(item.pingMs || 0);
+        const coloTxt = formatCfColo(item.colo);
+        const latTip = item.ttfbMs ? `完整回源 ${item.ttfbMs}ms（边缘握手 ${item.edgeMs || '--'}ms）` : '';
         return `
           <div class="cf-row ${isActive ? 'active' : ''}">
             <div class="cf-left">
               <span class="cf-rank ${idx === 0 ? 'top1' : ''}">#${idx + 1}</span>
               <span class="cf-ip">${escapeHtml(item.ip)}</span>
+              ${coloTxt ? `<span class="cf-colo">${escapeHtml(coloTxt)}</span>` : ''}
             </div>
             <div class="cf-right">
-              <span class="delay-badge ${delayClass(pingVal)}" style="font-size:11px;padding:1px 6px">${pingVal ? pingVal + ' ms' : '--'}</span>
+              <span class="delay-badge ${delayClass(pingVal)}" title="${escapeHtml(latTip)}" style="font-size:11px;padding:1px 6px">${pingVal ? '~' + pingVal + ' ms' : '--'}</span>
               <span class="cf-speed">${speedStr} MB/s</span>
               ${isActive
                 ? '<span class="cf-active-pill">✅ 当前使用</span>'

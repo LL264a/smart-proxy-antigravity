@@ -1366,6 +1366,9 @@ function normalizeCfResult(raw, nodes = []) {
     .map((item) => ({
       ip: String(item?.IP || item?.ip || '').trim(),
       pingMs: Number(item?.PingMs ?? item?.pingMs ?? 0),
+      ttfbMs: Number(item?.TtfbMs ?? item?.ttfbMs ?? 0),
+      edgeMs: Number(item?.EdgeMs ?? item?.edgeMs ?? 0),
+      colo: String(item?.Colo || item?.colo || '').trim(),
       speedMB: Number(item?.SpeedMB ?? item?.speedMB ?? 0),
     }))
     .filter((x) => x.ip);

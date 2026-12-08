@@ -307,7 +307,7 @@ try {
             }
         }
     }
-    foreach ($ip in @("104.26.3.252", "172.67.75.50", "104.16.132.229", "104.17.2.81", "104.18.2.161", "162.159.135.42", "172.64.155.209")) {
+    foreach ($ip in @("104.17.134.200", "104.17.138.143", "104.16.132.229", "104.17.2.81", "104.26.3.252", "104.18.2.161", "172.67.75.50", "162.159.135.42")) {
         if (($ip -ne $fixedIp) -and (-not $candSet.Contains($ip))) { $candSet.Add($ip) }
     }
     $candidates = @($candSet | Select-Object -First 24)
@@ -329,27 +329,42 @@ PORT="__PORT__"
 TMP_P1=/tmp/cf_p1.txt
 : > "$TMP_P1"
 for ip in $IPS; do
-  ms=$(curl -sk -o /dev/null --connect-timeout 2 -m 3 --resolve "${SNI}:${PORT}:${ip}" -w "%{http_code} %{time_connect}" "https://${SNI}:${PORT}/" 2>/dev/null)
-  code=$(echo "$ms" | awk '{print $1}')
-  tc=$(echo "$ms" | awk '{print $2}')
-  if [ "$code" != "000" ] && [ -n "$tc" ]; then
-    ms_int=$(awk -v t="$tc" 'BEGIN{printf "%d", t*1000}')
-    echo "$ms_int $ip" >> "$TMP_P1"
+  raw=$(curl -skI --connect-timeout 2 -m 3 --resolve "${SNI}:${PORT}:${ip}" -w "\nSTAT %{http_code} %{time_connect} %{time_starttransfer}" "https://${SNI}:${PORT}/" 2>/dev/null)
+  stat=$(echo "$raw" | grep '^STAT ' | tail -n 1)
+  code=$(echo "$stat" | awk '{print $2}')
+  tc=$(echo "$stat" | awk '{print $3}')
+  ttfb=$(echo "$stat" | awk '{print $4}')
+  colo=$(echo "$raw" | grep -i '^cf-ray:' | head -n 1 | sed -n 's/.*-\([A-Z]\{3\}\).*/\1/p')
+  [ -z "$colo" ] && colo="---"
+  if [ "$code" != "000" ] && [ -n "$ttfb" ]; then
+    ttfb_ms=$(awk -v t="$ttfb" 'BEGIN{printf "%d", t*1000}')
+    conn_ms=$(awk -v t="${tc:-0}" 'BEGIN{printf "%d", t*1000}')
+    est_ms=$(awk -v t="$ttfb" 'BEGIN{printf "%d", (t*1000)/3 + 0.5}')
+    if [ "$ttfb_ms" -gt 0 ]; then
+      echo "$ttfb_ms $est_ms $conn_ms $colo $ip" >> "$TMP_P1"
+    fi
   fi
 done
 
-TOP=$(sort -n "$TMP_P1" | head -n 5 | awk '{print $2}')
+TOP=$(sort -n "$TMP_P1" | head -n 5 | awk '{print $5}')
 TEST_LIST=$(printf "%s\n%s\n" "$CUR" "$TOP" | awk 'NF && !seen[$0]++')
 
 for ip in $TEST_LIST; do
-  lat=$(awk -v target="$ip" '$2==target {print $1; exit}' "$TMP_P1")
-  [ -z "$lat" ] && lat=9999
+  row=$(awk -v target="$ip" '$5==target {print $1,$2,$3,$4; exit}' "$TMP_P1")
+  ttfb_ms=$(echo "$row" | awk '{print $1}')
+  est_ms=$(echo "$row" | awk '{print $2}')
+  conn_ms=$(echo "$row" | awk '{print $3}')
+  colo=$(echo "$row" | awk '{print $4}')
+  [ -z "$ttfb_ms" ] && ttfb_ms=9999
+  [ -z "$est_ms" ] && est_ms=9999
+  [ -z "$conn_ms" ] && conn_ms=9999
+  [ -z "$colo" ] && colo="---"
   sp=$(curl -s --http1.1 -o /dev/null --connect-timeout 3 -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Referer: https://speed.cloudflare.com/" --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null)
   sc=$(echo "$sp" | awk '{print $1}')
   bps=$(echo "$sp" | awk '{print $2}')
   sz=$(echo "$sp" | awk '{print $3}')
   mbs=$(awk -v b="${bps:-0}" 'BEGIN{printf "%.2f", b/1048576}')
-  echo "RES|${ip}|${lat}|${mbs}|${sc}|${sz}"
+  echo "RES|${ip}|${est_ms}|${mbs}|${sc}|${sz}|${ttfb_ms}|${conn_ms}|${colo}"
 done
 rm -f "$TMP_P1"
 '@
@@ -357,13 +372,16 @@ rm -f "$TMP_P1"
         $sshRes = Run-RouterSsh $routerUser $routerIp $remoteSh 100
         if ($sshRes.Ok -or $sshRes.Out) {
             foreach ($line in ($sshRes.Out -split "`r?`n")) {
-                if ($line -match '^RES\|([^|]+)\|(\d+)\|([\d.]+)\|(\d+)\|(\d+)') {
+                if ($line -match '^RES\|([^|]+)\|(\d+)\|([\d.]+)\|(\d+)\|(\d+)\|(\d+)\|(\d+)\|([^|]*)') {
                     $results += [pscustomobject]@{
                         IP      = $Matches[1]
                         PingMs  = [int]$Matches[2]
                         SpeedMB = [double]$Matches[3]
                         Http    = [int]$Matches[4]
                         Bytes   = [long]$Matches[5]
+                        TtfbMs  = [int]$Matches[6]
+                        EdgeMs  = [int]$Matches[7]
+                        Colo    = [string]$Matches[8]
                     }
                 }
             }
@@ -382,17 +400,27 @@ rm -f "$TMP_P1"
         $ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         $p1 = @()
         foreach ($ip in $candidates) {
-            $out = & curl.exe -sk --ssl-no-revoke -o NUL --noproxy "*" --connect-timeout 2 --max-time 3 -A $ua --resolve "${sniHost}:${dynPort}:${ip}" -w "%{http_code} %{time_connect}" "https://${sniHost}:${dynPort}/"
-            $pts = $out -split " "
-            if ($pts.Count -ge 2 -and $pts[0] -ne "000") {
-                $p1 += [pscustomobject]@{ IP = $ip; PingMs = [int]([double]$pts[1] * 1000) }
+            $raw = (& curl.exe -skI --ssl-no-revoke -A $ua --noproxy "*" --connect-timeout 2 --max-time 3 --resolve "${sniHost}:${dynPort}:${ip}" -w "`nSTAT %{http_code} %{time_connect} %{time_starttransfer}" "https://${sniHost}:${dynPort}/") -join "`n"
+            $colo = if ($raw -match '(?im)^cf-ray:\s*[0-9a-f]+-([A-Z]{3})') { $Matches[1] } else { "---" }
+            if ($raw -match 'STAT (\d+) ([\d.]+) ([\d.]+)') {
+                $code = $Matches[1]
+                $connMs = [int]([double]$Matches[2] * 1000)
+                $ttfbMs = [int]([double]$Matches[3] * 1000)
+                if ($code -ne "000" -and $ttfbMs -gt 0) {
+                    $estMs = [int][math]::Round($ttfbMs / 3.0)
+                    $p1 += [pscustomobject]@{ IP = $ip; PingMs = $estMs; TtfbMs = $ttfbMs; EdgeMs = $connMs; Colo = $colo }
+                }
             }
         }
-        $topIps = @($p1 | Sort-Object PingMs | Select-Object -First 5 -ExpandProperty IP)
+        # Rank Phase-1 strictly by full origin round-trip (TtfbMs) so distant detour PoPs (e.g. FRA/HKG for US origin) are filtered out
+        $topIps = @($p1 | Sort-Object TtfbMs | Select-Object -First 5 -ExpandProperty IP)
         if ($curIpForTest -and ($topIps -notcontains $curIpForTest)) { $topIps = @($curIpForTest) + $topIps }
         foreach ($ip in ($topIps | Select-Object -Unique)) {
             $latObj = $p1 | Where-Object { $_.IP -eq $ip } | Select-Object -First 1
-            $lat = if ($latObj) { $latObj.PingMs } else { 9999 }
+            $estMs  = if ($latObj) { $latObj.PingMs } else { 9999 }
+            $ttfbMs = if ($latObj) { $latObj.TtfbMs } else { 9999 }
+            $edgeMs = if ($latObj) { $latObj.EdgeMs } else { 9999 }
+            $colo   = if ($latObj) { $latObj.Colo } else { "---" }
             $sp = & curl.exe -sk --ssl-no-revoke --http1.1 -o NUL --noproxy "*" --connect-timeout 3 --max-time 5 -A $ua -H "Referer: https://speed.cloudflare.com/" --resolve "speed.cloudflare.com:443:${ip}" -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=15000000"
             $pts = $sp -split " "
             $sc = if ($pts.Count -ge 1) { [int]$pts[0] } else { 0 }
@@ -408,7 +436,10 @@ rm -f "$TMP_P1"
             }
             $results += [pscustomobject]@{
                 IP      = $ip
-                PingMs  = $lat
+                PingMs  = $estMs
+                TtfbMs  = $ttfbMs
+                EdgeMs  = $edgeMs
+                Colo    = $colo
                 SpeedMB = [math]::Round($bps / 1048576, 2)
                 Http    = $sc
                 Bytes   = $sz
@@ -416,7 +447,7 @@ rm -f "$TMP_P1"
         }
     }
 
-    $valid = @($results | Where-Object { $_.PingMs -lt 800 -and $_.Http -eq 200 -and $_.SpeedMB -gt 0.2 })
+    $valid = @($results | Where-Object { $_.PingMs -lt 650 -and $_.Http -eq 200 -and $_.SpeedMB -gt 0.2 })
     if ($valid.Count -eq 0) {
         Write-Log "本轮未测出可用动态优选IP，保持 $($dynNode.name) [$currentDyn]"
         $failReason = "本轮未测出可用优选IP（请检查网络），保持当前 [$currentDyn]"
@@ -434,7 +465,8 @@ rm -f "$TMP_P1"
         exit 0
     }
 
-    $ranked = @($valid | Sort-Object -Property @{Expression={ $_.SpeedMB - ($_.PingMs / 250.0) }; Descending=$true})
+    # Prioritize low real end-to-end latency to origin (30ms ~ 1 MB/s, throughput capped at 10 MB/s)
+    $ranked = @($valid | Sort-Object -Property @{Expression={ [math]::Min($_.SpeedMB, 10.0) - ($_.PingMs / 30.0) }; Descending=$true})
     $best = $ranked[0]
     $curStat  = if ($curIpForTest) { $results | Where-Object { $_.IP -eq $curIpForTest } | Select-Object -First 1 } else { $null }
     $curSpeed = if ($curStat) { $curStat.SpeedMB } else { 0.0 }
@@ -442,7 +474,7 @@ rm -f "$TMP_P1"
 
     $summaryLines = $ranked | ForEach-Object {
         $mark = if ($_.IP -eq $curIpForTest) { "(当前动态)" } elseif ($_.IP -eq $best.IP) { "(动态冠军)" } else { "" }
-        "  $($_.IP.PadRight(16)) | ${dynPort}延迟=$($_.PingMs)ms | 下载=$($_.SpeedMB) MB/s $mark"
+        "  $($_.IP.PadRight(16)) [$($_.Colo)] | 真实估算=$($_.PingMs)ms (回源$($_.TtfbMs)ms) | 下载=$($_.SpeedMB) MB/s $mark"
     }
     Write-Log ("$($dynNode.name) 测速排行:`n" + ($summaryLines -join "`n"))
 
@@ -454,16 +486,16 @@ rm -f "$TMP_P1"
     } elseif ($Force -and $best.IP -ne $curIpForTest) {
         $shouldSwitch = $true
         $reason = "手动强制切换至动态冠军IP"
-    } elseif ($curPing -ge 800 -or $curSpeed -le 0.2) {
+    } elseif ($curPing -ge 650 -or $curSpeed -le 0.2) {
         $shouldSwitch = $true
         $reason = "当前动态IP异常/失效(${curPing}ms, ${curSpeed} MB/s)"
     } elseif ($best.IP -ne $curIpForTest) {
-        if ($best.SpeedMB -ge ($curSpeed * 1.25) -and $best.PingMs -le ($curPing + 40)) {
+        if (($curPing - $best.PingMs) -ge 30 -and $best.SpeedMB -ge ($curSpeed * 0.7)) {
+            $shouldSwitch = $true
+            $reason = "真实回源延迟降低>=30ms (${curPing}ms -> $($best.PingMs)ms)"
+        } elseif ($best.SpeedMB -ge ($curSpeed * 1.25) -and $best.PingMs -le ($curPing + 25)) {
             $shouldSwitch = $true
             $reason = "速度提升>=25% (${curSpeed} -> $($best.SpeedMB) MB/s)"
-        } elseif (($curPing - $best.PingMs) -ge 30 -and $best.SpeedMB -ge ($curSpeed * 0.9)) {
-            $shouldSwitch = $true
-            $reason = "延迟降低>=30ms (${curPing}ms -> $($best.PingMs)ms)"
         }
     }
 
@@ -486,7 +518,7 @@ rm -f "$TMP_P1"
         Write-Log "$($dynNode.name) [$curIpForTest] (${curPing}ms, ${curSpeed} MB/s) 表现优秀，保持不变"
     }
 
-    $topArr = @($ranked | Select-Object -First 5 IP, PingMs, SpeedMB)
+    $topArr = @($ranked | Select-Object -First 5 IP, PingMs, TtfbMs, EdgeMs, Colo, SpeedMB)
     $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     $outObj = [pscustomobject]@{
         ok          = $true
