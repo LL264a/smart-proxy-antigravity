@@ -196,8 +196,16 @@ try {
         $cfCfg = Get-Content $cfCfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
     }
 
-    $routerIp   = if ($cfCfg -and $cfCfg.routerIp) { [string]$cfCfg.routerIp } else { "" }
-    $routerUser = if ($cfCfg -and $cfCfg.routerUser) { [string]$cfCfg.routerUser } else { "root" }
+    $routerIp     = if ($cfCfg -and $cfCfg.routerIp) { [string]$cfCfg.routerIp } else { "" }
+    $routerUser   = if ($cfCfg -and $cfCfg.routerUser) { [string]$cfCfg.routerUser } else { "root" }
+    $preferRegion = if ($cfCfg -and $cfCfg.preferRegion) { ([string]$cfCfg.preferRegion).ToUpperInvariant() } else { "US" }
+    $usColos      = @(
+        'SJC','SEA','LAX','SFO','PDX','SMF','LAS','PHX','DEN','SLC',
+        'DFW','IAH','ORD','IAD','EWR','JFK','ATL','MIA','BOS','MSP',
+        'DTW','MCI','STL','BNA','CLT','RDU','TPA','MCO','AUS','SAT',
+        'SAN','OAK','OMA','IND','CMH','CLE','PIT','PHL','BUF','ORF',
+        'RIC','JAX','MEM','BHM','MSY','OKC','TUL','ABQ','ELP','HNL','ANC'
+    )
 
     # Locate fixed primary node to protect (NEVER modify it!)
     $fixedNames = if ($cfCfg -and $cfCfg.fixedNodeNames) { @($cfCfg.fixedNodeNames) } else { @() }
@@ -323,11 +331,11 @@ try {
             }
         }
     }
-    foreach ($ip in @("104.17.134.200", "104.17.138.143", "104.16.132.229", "104.17.2.81", "104.26.3.252", "104.18.2.161", "172.67.75.50", "162.159.135.42")) {
+    foreach ($ip in @("104.17.134.200", "104.17.138.143", "104.17.143.94", "104.17.142.232", "104.16.132.229", "104.17.2.81", "104.26.3.252", "104.18.2.161", "172.67.75.50", "162.159.135.42")) {
         if (($ip -ne $fixedIp) -and (-not $candSet.Contains($ip))) { $candSet.Add($ip) }
     }
-    $candidates = @($candSet | Select-Object -First 24)
-    Write-Log "开始优选 $($dynNode.name) | 环境=$(if($atHome){'路由器WAN直测'}else{'本机直测'}) | 保护固定主力=$(if($fixedIp){$fixedIp}else{'无'}) | 当前=$currentDyn | 候选数=$($candidates.Count)"
+    $candidates = @($candSet | Select-Object -First 28)
+    Write-Log "开始优选 $($dynNode.name) | 环境=$envMode | 机房偏好=$preferRegion | 保护固定主力=$(if($fixedIp){$fixedIp}else{'无'}) | 当前=$currentDyn | 候选数=$($candidates.Count)"
 
     $results = @()
     $curIpForTest = if (Is-ValidCfIp $currentDyn) { $currentDyn } else { "" }
@@ -341,6 +349,8 @@ IPS="__IPS__"
 CUR="__CUR__"
 SNI="__SNI__"
 PORT="__PORT__"
+PREF="__PREF__"
+US_RE="^(SJC|SEA|LAX|SFO|PDX|SMF|LAS|PHX|DEN|SLC|DFW|IAH|ORD|IAD|EWR|JFK|ATL|MIA|BOS|MSP|DTW|MCI|STL|BNA|CLT|RDU|TPA|MCO|AUS|SAT|SAN|OAK|OMA|IND|CMH|CLE|PIT|PHL|BUF|ORF|RIC|JAX|MEM|BHM|MSY|OKC|TUL|ABQ|ELP|HNL|ANC)$"
 
 TMP_P1=/tmp/cf_p1.txt
 : > "$TMP_P1"
@@ -362,7 +372,13 @@ for ip in $IPS; do
   fi
 done
 
-TOP=$(sort -n "$TMP_P1" | head -n 5 | awk '{print $5}')
+if [ "$PREF" = "US" ]; then
+  TOP_US=$(sort -n "$TMP_P1" | awk -v re="$US_RE" '$4 ~ re {print $5}' | head -n 5)
+  TOP_ALL=$(sort -n "$TMP_P1" | awk '{print $5}' | head -n 5)
+  TOP=$(printf "%s\n%s\n" "$TOP_US" "$TOP_ALL" | awk 'NF && !seen[$0]++' | head -n 5)
+else
+  TOP=$(sort -n "$TMP_P1" | head -n 5 | awk '{print $5}')
+fi
 TEST_LIST=$(printf "%s\n%s\n" "$CUR" "$TOP" | awk 'NF && !seen[$0]++')
 
 for ip in $TEST_LIST; do
@@ -384,7 +400,7 @@ for ip in $TEST_LIST; do
 done
 rm -f "$TMP_P1"
 '@
-        $remoteSh = $remoteSh.Replace('__IPS__', $ipListStr).Replace('__CUR__', $curIpForTest).Replace('__SNI__', $sniHost).Replace('__PORT__', [string]$dynPort)
+        $remoteSh = $remoteSh.Replace('__IPS__', $ipListStr).Replace('__CUR__', $curIpForTest).Replace('__SNI__', $sniHost).Replace('__PORT__', [string]$dynPort).Replace('__PREF__', $preferRegion)
         $sshRes = Run-RouterSsh $routerUser $routerIp $remoteSh 100
         if ($sshRes.Ok -or $sshRes.Out) {
             foreach ($line in ($sshRes.Out -split "`r?`n")) {
@@ -428,8 +444,34 @@ rm -f "$TMP_P1"
                 }
             }
         }
-        # Rank Phase-1 strictly by full origin round-trip (TtfbMs) so distant detour PoPs (e.g. FRA/HKG for US origin) are filtered out
-        $topIps = @($p1 | Sort-Object TtfbMs | Select-Object -First 5 -ExpandProperty IP)
+        # Transparent proxy / TUN hijack guard: local TCP SYN accepted in <15ms while TTFB is >250ms higher => intercepted!
+        $hijacked = @($p1 | Where-Object { $_.EdgeMs -gt 0 -and $_.EdgeMs -lt 15 -and ($_.TtfbMs - $_.EdgeMs) -gt 250 })
+        if ($p1.Count -ge 3 -and $hijacked.Count -ge [math]::Ceiling($p1.Count * 0.5)) {
+            $hColos = (@($hijacked | Select-Object -ExpandProperty Colo -Unique) -join '/')
+            Write-Log "检测到透明代理/TUN劫持 ($($hijacked.Count)/$($p1.Count) 个IP握手<15ms, 机房=$hColos)，拒绝写入被劫持的假优选IP，保持 $($dynNode.name) [$currentDyn]"
+            $hijackReason = "检测到当前网络被透明代理/TUN 劫持（TCP握手仅1~2ms，机房=$hColos），测速结果失真；已拒绝写入，保持当前 [$currentDyn]"
+            if ($routerSshErr -match 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED') {
+                $hijackReason = "路由器 $routerIp SSH 指纹已变更导致无法走路由 WAN 直测，且本机直测被路由 OpenClash 劫持（握手<15ms，机房=$hColos）；请更新路由器 SSH 指纹后重试"
+            } elseif ($routerSshErr) {
+                $hijackReason = "路由器 $routerIp SSH 不可用且本机直测被路由透明代理劫持（握手<15ms，机房=$hColos），已取消更新"
+            }
+            $hijackObj = [pscustomobject]@{
+                ok = $false; atHome = $atHome; targetNode = [string]$dynNode.name; fixedIp = $fixedIp;
+                switched = $false; previousIp = $currentDyn; activeIp = $currentDyn;
+                reason = $hijackReason
+            }
+            Write-Output ($hijackObj | ConvertTo-Json -Compress)
+            exit 0
+        }
+
+        # Rank Phase-1 strictly by full origin round-trip (TtfbMs), preferring US PoPs first when $preferRegion == "US"
+        if ($preferRegion -eq "US") {
+            $p1Us    = @($p1 | Where-Object { $usColos -contains $_.Colo } | Sort-Object TtfbMs | Select-Object -First 5 -ExpandProperty IP)
+            $p1Other = @($p1 | Where-Object { $usColos -notcontains $_.Colo } | Sort-Object TtfbMs | Select-Object -First 5 -ExpandProperty IP)
+            $topIps  = @((@($p1Us) + @($p1Other)) | Select-Object -Unique -First 5)
+        } else {
+            $topIps = @($p1 | Sort-Object TtfbMs | Select-Object -First 5 -ExpandProperty IP)
+        }
         if ($curIpForTest -and ($topIps -notcontains $curIpForTest)) { $topIps = @($curIpForTest) + $topIps }
         foreach ($ip in ($topIps | Select-Object -Unique)) {
             $latObj = $p1 | Where-Object { $_.IP -eq $ip } | Select-Object -First 1
@@ -482,11 +524,20 @@ rm -f "$TMP_P1"
     }
 
     # Prioritize low real end-to-end latency to origin (30ms ~ 1 MB/s, throughput capped at 10 MB/s)
-    $ranked = @($valid | Sort-Object -Property @{Expression={ [math]::Min($_.SpeedMB, 10.0) - ($_.PingMs / 30.0) }; Descending=$true})
+    # When $preferRegion == "US" and any US PoP succeeded, strictly rank US PoPs ahead of non-US PoPs!
+    $scoreExpr = @{ Expression = { [math]::Min($_.SpeedMB, 10.0) - ($_.PingMs / 30.0) }; Descending = $true }
+    if ($preferRegion -eq "US") {
+        $validUs    = @($valid | Where-Object { $usColos -contains $_.Colo } | Sort-Object -Property $scoreExpr)
+        $validOther = @($valid | Where-Object { $usColos -notcontains $_.Colo } | Sort-Object -Property $scoreExpr)
+        $ranked = if ($validUs.Count -gt 0) { @($validUs) + @($validOther) } else { @($validOther) }
+    } else {
+        $ranked = @($valid | Sort-Object -Property $scoreExpr)
+    }
     $best = $ranked[0]
     $curStat  = if ($curIpForTest) { $results | Where-Object { $_.IP -eq $curIpForTest } | Select-Object -First 1 } else { $null }
     $curSpeed = if ($curStat) { $curStat.SpeedMB } else { 0.0 }
     $curPing  = if ($curStat) { $curStat.PingMs } else { 9999 }
+    $curColo  = if ($curStat) { [string]$curStat.Colo } else { "---" }
 
     $summaryLines = $ranked | ForEach-Object {
         $mark = if ($_.IP -eq $curIpForTest) { "(当前动态)" } elseif ($_.IP -eq $best.IP) { "(动态冠军)" } else { "" }
@@ -501,10 +552,13 @@ rm -f "$TMP_P1"
         $reason = "替换原公共域名($currentDyn)为实测最快独立IP"
     } elseif ($Force -and $best.IP -ne $curIpForTest) {
         $shouldSwitch = $true
-        $reason = "手动强制切换至动态冠军IP"
+        $reason = "手动强制切换至动态冠军IP [$($best.Colo)]"
     } elseif ($curPing -ge 650 -or $curSpeed -le 0.2) {
         $shouldSwitch = $true
         $reason = "当前动态IP异常/失效(${curPing}ms, ${curSpeed} MB/s)"
+    } elseif ($preferRegion -eq "US" -and ($usColos -contains $best.Colo) -and ($usColos -notcontains $curColo)) {
+        $shouldSwitch = $true
+        $reason = "替换非美国机房($curColo)为美国机房($($best.Colo))"
     } elseif ($best.IP -ne $curIpForTest) {
         if (($curPing - $best.PingMs) -ge 30 -and $best.SpeedMB -ge ($curSpeed * 0.7)) {
             $shouldSwitch = $true
