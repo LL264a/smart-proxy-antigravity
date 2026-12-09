@@ -109,6 +109,23 @@ $mutex = New-Object System.Threading.Mutex($true, "Global\ClashGoogleAutoSwitchL
 if (-not $createdNew) { exit 0 }
 
 try {
+    # In on-demand lifecycle mode (default), background network/wake triggers must NOT launch proxy when Antigravity is closed
+    if (-not $Immediate) {
+        $lifecycle = "on-demand"
+        $modePathEarly = Join-Path $baseDir "mode.json"
+        if (Test-Path $modePathEarly) {
+            try {
+                $mEarly = Get-Content $modePathEarly -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($mEarly -and $mEarly.lifecycle) { $lifecycle = [string]$mEarly.lifecycle }
+            } catch {}
+        }
+        if ($lifecycle -ne "always-on") {
+            $agyAlive = [bool](Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue)
+            if (-not $agyAlive) {
+                exit 0
+            }
+        }
+    }
     function Test-TcpPort($port, $timeoutMs = 300) {
         try {
             $c = New-Object System.Net.Sockets.TcpClient

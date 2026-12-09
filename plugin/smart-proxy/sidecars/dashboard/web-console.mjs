@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getApiRoutes, probeAll, startWatchdog, WEB_CONSOLE_PORT } from './core.mjs';
+import { getApiRoutes, probeAll, startLifecycleMonitor, startWatchdog, WEB_CONSOLE_PORT } from './core.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const routes = getApiRoutes();
@@ -91,4 +91,5 @@ server.on('error', (err) => {
 server.listen(WEB_CONSOLE_PORT, '127.0.0.1', () => {
   probeAll(false).catch(() => {});
   startWatchdog();
+  startLifecycleMonitor();
 });

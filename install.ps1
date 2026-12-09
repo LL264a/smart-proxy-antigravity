@@ -1,7 +1,8 @@
 ﻿param(
     [switch]$Silent,
     [string]$TargetDir = "",
-    [switch]$SkipNodeInstall
+    [switch]$SkipNodeInstall,
+    [switch]$AlwaysOn
 )
 $ErrorActionPreference = "SilentlyContinue"
 Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY,Env:ALL_PROXY,Env:NO_PROXY -ErrorAction SilentlyContinue
@@ -277,18 +278,40 @@ if ($agyExe) {
     }
 }
 
-# 4. Register Dual-Layer Autostart: Scheduled Task (Logon + Net + Wake) + User Startup Folder Shortcut (Zero-Admin Guaranteed!)
-Write-Host "[4/6] 注册双保险开机自启（计划任务 + Windows 用户启动文件夹，无需管理员也能开机自启）..."
+# 4. Configure Lifecycle Mode (default: on-demand with Antigravity, no boot autostart; pass -AlwaysOn for boot autostart)
+$modeJsonPath = Join-Path $TargetDir "mode.json"
+$lifecycle = if ($AlwaysOn) { "always-on" } else { "on-demand" }
+if (-not $AlwaysOn -and (Test-Path $modeJsonPath)) {
+    try {
+        $existingMode = Get-Content $modeJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($existingMode -and $existingMode.lifecycle -eq "always-on") { $lifecycle = "always-on" }
+    } catch {}
+}
+$modeObj = @{ mode = "auto"; lockedProxy = ""; lifecycle = $lifecycle }
+if (Test-Path $modeJsonPath) {
+    try {
+        $mTmp = Get-Content $modeJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($mTmp.mode) { $modeObj.mode = [string]$mTmp.mode }
+        if ($mTmp.lockedProxy) { $modeObj.lockedProxy = [string]$mTmp.lockedProxy }
+    } catch {}
+}
+[System.IO.File]::WriteAllText($modeJsonPath, ($modeObj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$logonTriggerLine = if ($lifecycle -eq "always-on") { "    <LogonTrigger><Enabled>true</Enabled><UserId>__USER__</UserId></LogonTrigger>`r`n" } else { "" }
+if ($lifecycle -eq "always-on") {
+    Write-Host "[4/6] 配置开机常驻模式（计划任务 + 用户启动文件夹）..."
+} else {
+    Write-Host "[4/6] 配置按需随行模式（不开机自启；仅在启动 Antigravity 时连带启动，退出后自动关闭）..."
+}
 $taskXml = @'
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Smart Proxy v2.0 auto-switch, shortcut self-heal, tray icon, and standalone console keepalive</Description>
+    <Description>Smart Proxy v2.0 auto-switch and shortcut self-heal on network change / sleep wake</Description>
   </RegistrationInfo>
   <Triggers>
-    <LogonTrigger><Enabled>true</Enabled><UserId>__USER__</UserId></LogonTrigger>
-    <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"&gt;&lt;Select Path="Microsoft-Windows-NetworkProfile/Operational"&gt;*[System[(EventID=10000 or EventID=10001)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription></EventTrigger>
+__LOGON__    <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"&gt;&lt;Select Path="Microsoft-Windows-NetworkProfile/Operational"&gt;*[System[(EventID=10000 or EventID=10001)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription></EventTrigger>
     <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and (EventID=1)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription></EventTrigger>
   </Triggers>
   <Principals>
@@ -315,28 +338,37 @@ $taskXml = @'
   </Actions>
 </Task>
 '@
-$taskXml = $taskXml.Replace('__USER__', $currentUser).Replace('__DIR__', $TargetDir)
+$taskXml = $taskXml.Replace('__LOGON__', $logonTriggerLine).Replace('__USER__', $currentUser).Replace('__DIR__', $TargetDir)
 $taskXmlPath = Join-Path $TargetDir "task-autoswitch.xml"
 [System.IO.File]::WriteAllText($taskXmlPath, $taskXml, [System.Text.Encoding]::Unicode)
 & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    # Non-admin fallback: register LogonTrigger-only task
-    $logonOnlyXml = $taskXml -replace '(?s)<EventTrigger>.*?</EventTrigger>', ''
-    [System.IO.File]::WriteAllText($taskXmlPath, $logonOnlyXml, [System.Text.Encoding]::Unicode)
-    & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
+    if ($lifecycle -eq "always-on") {
+        $logonOnlyXml = $taskXml -replace '(?s)<EventTrigger>.*?</EventTrigger>', ''
+        [System.IO.File]::WriteAllText($taskXmlPath, $logonOnlyXml, [System.Text.Encoding]::Unicode)
+        & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
+    } else {
+        & schtasks.exe /Delete /TN "ClashGoogle-AutoSwitch" /F 2>$null | Out-Null
+    }
 }
 
-# Always also place a Startup folder shortcut (works 100% without Admin on every Windows 10/11 PC!)
 $startupDir = [Environment]::GetFolderPath('Startup')
-if ($startupDir -and (Test-Path $startupDir)) {
-    $wshStart = New-Object -ComObject WScript.Shell
-    $startLnk = $wshStart.CreateShortcut((Join-Path $startupDir "SmartProxy-AutoStart.lnk"))
-    $startLnk.TargetPath = "C:\Windows\System32\wscript.exe"
-    $startLnk.Arguments = "`"$(Join-Path $TargetDir '1-启动独立代理后台.vbs')`""
-    $startLnk.WorkingDirectory = $TargetDir
-    $trayIconPath = Join-Path $TargetDir "smart-proxy-tray.exe"
-    if (Test-Path $trayIconPath) { $startLnk.IconLocation = "$trayIconPath,0" }
-    $startLnk.Save()
+$startLnkPath = if ($startupDir) { Join-Path $startupDir "SmartProxy-AutoStart.lnk" } else { "" }
+if ($lifecycle -eq "always-on") {
+    if ($startupDir -and (Test-Path $startupDir)) {
+        $wshStart = New-Object -ComObject WScript.Shell
+        $startLnk = $wshStart.CreateShortcut($startLnkPath)
+        $startLnk.TargetPath = "C:\Windows\System32\wscript.exe"
+        $startLnk.Arguments = "`"$(Join-Path $TargetDir '1-启动独立代理后台.vbs')`""
+        $startLnk.WorkingDirectory = $TargetDir
+        $trayIconPath = Join-Path $TargetDir "smart-proxy-tray.exe"
+        if (Test-Path $trayIconPath) { $startLnk.IconLocation = "$trayIconPath,0" }
+        $startLnk.Save()
+    }
+} else {
+    if ($startLnkPath -and (Test-Path $startLnkPath)) {
+        Remove-Item $startLnkPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # 5. Start Mihomo + Standalone Console + Taskbar Tray Icon + Zero-Deadlock Bootstrap

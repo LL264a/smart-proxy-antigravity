@@ -54,6 +54,7 @@ namespace SmartProxyTray
         private readonly ToolStripMenuItem _miRestartBg;
         private readonly ToolStripMenuItem _miExit;
         private readonly System.Windows.Forms.Timer _pollTimer;
+        private readonly System.Windows.Forms.Timer _exitWatchTimer;
         private readonly Control _uiMarshal;
 
         private Icon _iconGreen;
@@ -138,7 +139,26 @@ namespace SmartProxyTray
             _pollTimer.Tick += (s, e) => TriggerPoll();
             _pollTimer.Start();
 
+            _exitWatchTimer = new System.Windows.Forms.Timer();
+            _exitWatchTimer.Interval = 1200;
+            _exitWatchTimer.Tick += (s, e) => CheckExitSignal();
+            _exitWatchTimer.Start();
+
             TriggerPoll();
+        }
+
+        private void CheckExitSignal()
+        {
+            try
+            {
+                string sig = Path.Combine(_baseDir, "tray-exit.signal");
+                if (File.Exists(sig))
+                {
+                    try { File.Delete(sig); } catch { }
+                    OnExit(null, EventArgs.Empty);
+                }
+            }
+            catch { }
         }
 
         private void OnTrayMouseUp(object sender, MouseEventArgs e)
@@ -384,7 +404,7 @@ namespace SmartProxyTray
             _tray.ShowBalloonTip(2500, "Smart Proxy", "正在测速优选动态 CF IP（约 20 秒，固定主力不动）...", ToolTipIcon.Info);
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                RunHiddenAndWait("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(_baseDir, "cf-optimize.ps1") + "\"");
+                RunHiddenAndWait("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(_baseDir, "cf-optimize.ps1") + "\" -Force");
                 TriggerPoll();
             });
         }
@@ -430,6 +450,7 @@ namespace SmartProxyTray
         private void OnExit(object sender, EventArgs e)
         {
             _pollTimer.Stop();
+            if (_exitWatchTimer != null) _exitWatchTimer.Stop();
             _tray.Visible = false;
             _tray.Dispose();
             if (_iconGreen != null) _iconGreen.Dispose();

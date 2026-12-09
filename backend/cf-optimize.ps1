@@ -169,6 +169,22 @@ function Save-LastResult($obj) {
 }
 
 try {
+    # In on-demand lifecycle mode, background scheduled CF tasks should not wake up when Antigravity is closed
+    if (-not $Force -and -not $ApplyIp) {
+        $lifecycle = "on-demand"
+        $modeFile = Join-Path $baseDir "mode.json"
+        if (Test-Path $modeFile) {
+            try {
+                $mCfg = Get-Content $modeFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($mCfg -and $mCfg.lifecycle) { $lifecycle = [string]$mCfg.lifecycle }
+            } catch {}
+        }
+        if ($lifecycle -ne "always-on") {
+            $agyAlive = [bool](Get-Process -Name "Antigravity" -ErrorAction SilentlyContinue)
+            if (-not $agyAlive) { exit 0 }
+        }
+    }
+
     if (-not (Test-Path $nodesFile)) { throw "未找到 nodes.json，请先添加自建 CF 节点" }
     $nodes = Get-Content $nodesFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $nodeArr = if ($nodes) { @($nodes) } else { @() }

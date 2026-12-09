@@ -436,6 +436,7 @@
       <div id="diag-box" class="diag-box hidden"></div>
       <div class="action-grid">
         <button id="btn-diag" class="btn btn-primary" onclick="runDiag()">🩺 全面体检</button>
+        <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
@@ -831,16 +832,29 @@
         : sys.agyHooked
           ? `<span class="check-chip ok">✅ 17897已挂载</span>`
           : `<span class="check-chip">ℹ️ 反重力未打开</span>`;
+      const isOnDemand = (st.lifecycle || 'on-demand') === 'on-demand';
+      const lifeChip = isOnDemand
+        ? `<span class="check-chip ok">🚀 仅随反重力启停(不开机自启)</span>`
+        : `<span class="check-chip">📌 开机常驻后台</span>`;
       const detachBanner = document.getElementById('detach-banner');
       if (detachBanner) detachBanner.classList.toggle('hidden', !sys.agyDetached);
 
       document.getElementById('sys-checks').innerHTML = `
         <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
+        ${lifeChip}
         <span class="check-chip ${sys.taskRegistered ? 'ok' : 'warn'}">${sys.taskRegistered ? '✅' : '⚠️'} 切网自愈触发器</span>
         ${agyChip}
         ${wdChip}
         ${cvChip}
       `;
+
+      const lifeBtn = document.getElementById('btn-lifecycle');
+      if (lifeBtn) {
+        lifeBtn.textContent = isOnDemand ? '📌 改回开机常驻' : '🚀 改为仅随反重力启停';
+        lifeBtn.title = isOnDemand
+          ? '当前不开机自启，仅随 Antigravity 启动并在退出 25 秒后自动关闭后台'
+          : '当前开机自启并全天候后台运行，点击可改为仅随 Antigravity 按需启停';
+      }
 
       const cvBtn = document.getElementById('btn-cv-sync');
       if (cvBtn) {
@@ -983,6 +997,24 @@
         showToast(res.repairResult?.output || '桌面与开始菜单快捷方式已修复！');
       } catch (e) {
         showToast('修复失败: ' + e.message);
+      }
+    }
+
+    async function toggleLifecycle() {
+      const cur = lastStatusSnapshot?.lifecycle || 'on-demand';
+      const next = cur === 'on-demand' ? 'always-on' : 'on-demand';
+      const btn = document.getElementById('btn-lifecycle');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiCall('/api/lifecycle', 'POST', { lifecycle: next });
+        render(res);
+        showToast(next === 'on-demand'
+          ? '已改为「仅随 Antigravity 启停」：已取消开机自启，退出反重力 25 秒后自动关闭后台'
+          : '已改为「开机常驻后台」：已恢复开机自启与全天候守护');
+      } catch (e) {
+        showToast('切换运行模式失败: ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 

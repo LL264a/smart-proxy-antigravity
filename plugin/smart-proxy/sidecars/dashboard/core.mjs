@@ -46,6 +46,7 @@ export const GEO_CACHE_JSON = join(BASE_DIR, 'geo-cache.json');
 export const MODE_JSON = join(BASE_DIR, 'mode.json');
 export const CF_CONFIG_JSON = join(BASE_DIR, 'cf-config.json');
 export const CF_LAST_RESULT_JSON = join(BASE_DIR, 'cf-last-result.json');
+export const TRAY_EXIT_SIGNAL = join(BASE_DIR, 'tray-exit.signal');
 export const WATCHDOG_LOCK = join(BASE_DIR, 'watchdog.lock');
 export const WATCHDOG_STATE_JSON = join(BASE_DIR, 'watchdog-state.json');
 export const AUTO_LOG = join(BASE_DIR, 'auto-switch.log');
@@ -135,7 +136,159 @@ export function loadSubs() {
 }
 
 export function getModeState() {
-  return loadJson(MODE_JSON, { mode: 'auto', lockedProxy: '' });
+  const raw = loadJson(MODE_JSON, {});
+  return {
+    mode: raw?.mode || 'auto',
+    lockedProxy: raw?.lockedProxy || '',
+    lifecycle: raw?.lifecycle === 'always-on' ? 'always-on' : 'on-demand',
+  };
+}
+
+function getStartupLnkPath() {
+  return join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'SmartProxy-AutoStart.lnk');
+}
+
+export async function applyLifecycleMode(targetMode) {
+  const lifecycle = targetMode === 'always-on' ? 'always-on' : 'on-demand';
+  const cur = getModeState();
+  saveJson(MODE_JSON, { ...cur, lifecycle });
+
+  const ps = `
+$ErrorActionPreference = 'SilentlyContinue'
+$baseDir = ${JSON.stringify(BASE_DIR)}
+$lifecycle = ${JSON.stringify(lifecycle)}
+$startupDir = [Environment]::GetFolderPath('Startup')
+$startLnk = if ($startupDir) { Join-Path $startupDir 'SmartProxy-AutoStart.lnk' } else { '' }
+$taskXmlPath = Join-Path $baseDir 'task-autoswitch.xml'
+$currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+
+$logonBlock = if ($lifecycle -eq 'always-on') {
+  "    <LogonTrigger><Enabled>true</Enabled><UserId>$currentUser</UserId></LogonTrigger>\`r\`n"
+} else {
+  ""
+}
+
+$taskXml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Smart Proxy v2.0 ($lifecycle) network auto-switch and shortcut self-heal</Description>
+  </RegistrationInfo>
+  <Triggers>
+$logonBlock    <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"&gt;&lt;Select Path="Microsoft-Windows-NetworkProfile/Operational"&gt;*[System[(EventID=10000 or EventID=10001)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription></EventTrigger>
+    <EventTrigger><Enabled>true</Enabled><Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and (EventID=1)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription></EventTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>$currentUser</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>"$baseDir\\auto-switch.vbs"</Arguments>
+      <WorkingDirectory>$baseDir</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"@
+
+if ($lifecycle -eq 'on-demand') {
+  if ($startLnk -and (Test-Path $startLnk)) { Remove-Item $startLnk -Force -ErrorAction SilentlyContinue }
+  [System.IO.File]::WriteAllText($taskXmlPath, $taskXml, [System.Text.Encoding]::Unicode)
+  & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    & schtasks.exe /Delete /TN "ClashGoogle-AutoSwitch" /F 2>$null | Out-Null
+  }
+} else {
+  if ($startupDir -and (Test-Path $startupDir)) {
+    $wsh = New-Object -ComObject WScript.Shell
+    $sc = $wsh.CreateShortcut($startLnk)
+    $sc.TargetPath = "C:\\Windows\\System32\\wscript.exe"
+    $sc.Arguments = "\`"$(Join-Path $baseDir '1-启动独立代理后台.vbs')\`""
+    $sc.WorkingDirectory = $baseDir
+    $trayIcon = Join-Path $baseDir 'smart-proxy-tray.exe'
+    if (Test-Path $trayIcon) { $sc.IconLocation = "$trayIcon,0" }
+    $sc.Save()
+  }
+  [System.IO.File]::WriteAllText($taskXmlPath, $taskXml, [System.Text.Encoding]::Unicode)
+  & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    $logonOnlyXml = $taskXml -replace '(?s)<EventTrigger>.*?</EventTrigger>', ''
+    [System.IO.File]::WriteAllText($taskXmlPath, $logonOnlyXml, [System.Text.Encoding]::Unicode)
+    & schtasks.exe /Create /TN "ClashGoogle-AutoSwitch" /XML $taskXmlPath /F 2>$null | Out-Null
+  }
+}
+Write-Output "OK:$lifecycle"
+`;
+  await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true, timeout: 15000 }).catch(() => {});
+  appendLog(lifecycle === 'on-demand'
+    ? '[运行模式] 已切换为「仅随 Antigravity 按需启停」（关闭开机自启；退出 Antigravity 25 秒后自动关闭独立代理与托盘）'
+    : '[运行模式] 已切换为「开机常驻后台」（已开启开机自启与全天候守护）');
+  return lifecycle;
+}
+
+let lifecycleTimer = null;
+let lifecycleShuttingDown = false;
+export function startLifecycleMonitor() {
+  if (lifecycleTimer) return;
+  let sawAgy = false;
+  let agyGoneSince = 0;
+
+  const tick = async () => {
+    if (lifecycleShuttingDown) return;
+    const { lifecycle } = getModeState();
+    if (lifecycle !== 'on-demand') {
+      agyGoneSince = 0;
+      return;
+    }
+    let agyRunning = false;
+    try {
+      const { stdout } = await execFileAsync('tasklist.exe', ['/FI', 'IMAGENAME eq Antigravity.exe', '/NH'], { windowsHide: true, timeout: 2500 });
+      agyRunning = /Antigravity\.exe/i.test(stdout);
+    } catch {
+      return;
+    }
+
+    if (agyRunning) {
+      sawAgy = true;
+      agyGoneSince = 0;
+      return;
+    }
+
+    if (!sawAgy) return;
+    if (!agyGoneSince) {
+      agyGoneSince = Date.now();
+      return;
+    }
+    if (Date.now() - agyGoneSince < 25_000) return;
+
+    lifecycleShuttingDown = true;
+    clearInterval(lifecycleTimer);
+    lifecycleTimer = null;
+    if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+
+    appendLog('[按需随行] 检测到 Antigravity 已退出，自动关闭独立代理内核、控制台与任务栏图标');
+    try { writeFileSync(TRAY_EXIT_SIGNAL, String(Date.now()), 'utf-8'); } catch {}
+    await execFileAsync('taskkill.exe', ['/F', '/IM', 'mihomo-google.exe'], { windowsHide: true }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 2500));
+    await execFileAsync('taskkill.exe', ['/F', '/IM', 'smart-proxy-tray.exe'], { windowsHide: true }).catch(() => {});
+    try { if (existsSync(TRAY_EXIT_SIGNAL)) unlinkSync(TRAY_EXIT_SIGNAL); } catch {}
+    process.exit(0);
+  };
+
+  setTimeout(() => tick().catch(() => {}), 3000);
+  lifecycleTimer = setInterval(() => tick().catch(() => {}), 10_000);
 }
 
 export function loadNodes() {
@@ -1151,7 +1304,8 @@ export async function checkSystemState() {
     await execFileAsync('schtasks.exe', ['/Query', '/TN', 'ClashGoogle-CFOptimize'], { windowsHide: true });
     cfTaskRegistered = true;
   } catch {}
-  return { installed, taskRegistered, cfTaskRegistered, agyRunning, agyHooked, agyDetached };
+  const autostartEnabled = existsSync(getStartupLnkPath());
+  return { installed, taskRegistered, cfTaskRegistered, agyRunning, agyHooked, agyDetached, autostartEnabled };
 }
 
 export async function ensureStandaloneConsole() {
@@ -1344,6 +1498,7 @@ export async function getFullStatus() {
     sys, running,
     mode: modeState.mode || 'auto',
     lockedProxy: modeState.lockedProxy || '',
+    lifecycle: modeState.lifecycle || 'on-demand',
     activeNow, activeItem,
     nodes: customItems,
     subs,
@@ -1454,8 +1609,9 @@ export function getApiRoutes() {
     {
       method: 'POST', path: '/api/select', handler: async (data) => {
         const { name, mode } = data || {};
+        const curMode = getModeState();
         if (mode === 'auto') {
-          saveJson(MODE_JSON, { mode: 'auto', lockedProxy: '' });
+          saveJson(MODE_JSON, { ...curMode, mode: 'auto', lockedProxy: '' });
           try {
             await execFileAsync('powershell.exe', [
               '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
@@ -1463,7 +1619,7 @@ export function getApiRoutes() {
             ], { windowsHide: true, timeout: 20000 });
           } catch {}
         } else if (name) {
-          saveJson(MODE_JSON, { mode: 'manual', lockedProxy: name });
+          saveJson(MODE_JSON, { ...curMode, mode: 'manual', lockedProxy: name });
           await mihomoApi('PUT', `/proxies/${GROUP_ENC}`, { name });
           if (name !== 'DIRECT' && name !== FALLBACK_GROUP && name !== RELAY_NODE_NAME && !name.startsWith('[订阅] ')) {
             queryIpGeo('', true).then((g) => {
@@ -1546,6 +1702,13 @@ export function getApiRoutes() {
     },
     { method: 'GET', path: '/api/diagnostics', handler: async () => await runDiagnostics() },
     {
+      method: 'POST', path: '/api/lifecycle', handler: async (data) => {
+        const lifecycle = await applyLifecycleMode(data?.lifecycle);
+        const status = await getFullStatus();
+        return { ...status, lifecycle };
+      },
+    },
+    {
       method: 'POST', path: '/api/repair-shortcuts', handler: async () => {
         const res = await repairShortcuts();
         const status = await getFullStatus();
@@ -1599,15 +1762,14 @@ export function getApiRoutes() {
           await probeAll(true).catch(() => {});
         } else if (action === 'install') {
           mkdirSync(BASE_DIR, { recursive: true });
-          if (existsSync(join(BASE_DIR, 'task-autoswitch.xml'))) {
-            await execFileAsync('schtasks.exe', ['/Create', '/TN', 'ClashGoogle-AutoSwitch', '/XML', join(BASE_DIR, 'task-autoswitch.xml'), '/F'], { windowsHide: true }).catch(() => {});
-          }
+          await applyLifecycleMode(getModeState().lifecycle || 'on-demand').catch(() => {});
           await repairShortcuts().catch(() => {});
           await execFileAsync('wscript.exe', [join(BASE_DIR, '1-启动独立代理后台.vbs')], { windowsHide: true }).catch(() => {});
           await new Promise((r) => setTimeout(r, 1000));
           await probeAll(true).catch(() => {});
         } else if (action === 'uninstall') {
           await execFileAsync('schtasks.exe', ['/Delete', '/TN', 'ClashGoogle-AutoSwitch', '/F'], { windowsHide: true }).catch(() => {});
+          try { const lnk = getStartupLnkPath(); if (existsSync(lnk)) unlinkSync(lnk); } catch {}
           await execFileAsync('taskkill.exe', ['/F', '/IM', 'mihomo-google.exe'], { windowsHide: true }).catch(() => {});
         }
         return await getFullStatus();
