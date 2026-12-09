@@ -78,6 +78,18 @@
       padding: 9px 12px; border-radius: 10px; font-size: 12px; font-weight: 600;
       border: 1px solid rgba(217, 119, 6, 0.4); background: var(--amber-bg); color: var(--amber);
     }
+    .update-banner {
+      padding: 10px 12px; border-radius: 10px; font-size: 12px;
+      border: 1px solid rgba(26, 115, 232, 0.45); background: var(--sp-primary-bg); color: var(--sp-fg);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .update-banner-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .update-notes {
+      font-size: 11.5px; color: var(--sp-fg2); white-space: pre-wrap; max-height: 96px; overflow-y: auto;
+      padding: 6px 8px; border-radius: 6px; background: var(--sp-card); border: 1px solid var(--sp-border);
+    }
 
     .card {
       background: var(--sp-card);
@@ -291,7 +303,7 @@
     <div class="topbar">
       <div class="title-group">
         <span>🛡️ 独立代理通道</span>
-        <span class="ver-badge">v2.0</span>
+        <span id="ver-badge" class="ver-badge">v2.1.0</span>
         <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
         <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
       </div>
@@ -306,6 +318,7 @@
       <span>⚠️ 检测到 Antigravity 当前进程脱离了 17897 独立通道（通常是官方自动更新后重启导致）</span>
       <button class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
     </div>
+    <div id="update-banner" class="update-banner hidden"></div>
 
     <!-- 当前生效出口卡片 -->
     <div class="card">
@@ -436,6 +449,7 @@
       <div id="diag-box" class="diag-box hidden"></div>
       <div class="action-grid">
         <button id="btn-diag" class="btn btn-primary" onclick="runDiag()">🩺 全面体检</button>
+        <button id="btn-check-update" class="btn" onclick="doCheckUpdate(true)">🔄 检查更新</button>
         <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
@@ -459,6 +473,9 @@
     let applyingCfIp = '';
     let latestCfData = null;
     let lastStatusSnapshot = null;
+    let latestUpdateInfo = null;
+    let dismissedUpdateVer = '';
+    let isUpdatingApp = false;
     const AUTO_PROBE_MS = 30000;
     let autoProbeEnabled = localStorage.getItem('sp_auto_probe') !== '0';
     let autoProbeTimer = null;
@@ -669,6 +686,11 @@
 
     function render(st) {
       lastStatusSnapshot = st;
+      if (st && st.version) {
+        const vb = document.getElementById('ver-badge');
+        if (vb) vb.textContent = 'v' + st.version;
+        document.title = `独立代理通道 v${st.version}`;
+      }
       if (st && st.cfLastResult) latestCfData = st.cfLastResult;
       const pill = document.getElementById('run-pill');
       const runText = document.getElementById('run-text');
@@ -1000,6 +1022,92 @@
       }
     }
 
+    function renderUpdateBanner() {
+      const el = document.getElementById('update-banner');
+      if (!el) return;
+      const u = latestUpdateInfo;
+      if (!u || !u.ok || !u.hasUpdate || dismissedUpdateVer === u.latestVersion) {
+        el.classList.add('hidden');
+        return;
+      }
+      el.classList.remove('hidden');
+      const notes = u.releaseNotes ? `<div class="update-notes">${escapeHtml(u.releaseNotes)}</div>` : '';
+      const linkHtml = u.releaseUrl
+        ? `<a href="${escapeHtml(u.releaseUrl)}" target="_blank" rel="noopener" style="color:var(--sp-primary);font-weight:600;text-decoration:none">查看发行说明 ↗</a>`
+        : '';
+      const hasUpdater = lastStatusSnapshot ? lastStatusSnapshot.hasUpdater !== false : true;
+      el.innerHTML = `
+        <div class="update-banner-top">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>🆕 发现新版本 v${escapeHtml(u.latestVersion)}</b>
+            <span style="color:var(--sp-muted)">（当前 v${escapeHtml(u.currentVersion)} · 来源: ${escapeHtml(u.source || 'GitHub')}）</span>
+            ${linkHtml}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${hasUpdater
+              ? `<button id="btn-apply-update" class="btn btn-sm btn-primary" ${isUpdatingApp ? 'disabled' : ''} onclick="doApplyUpdate()">${isUpdatingApp ? '⏳ 更新中...' : '⬆️ 一键热更新'}</button>`
+              : ''}
+            <button class="btn-icon" title="暂时忽略" onclick="dismissedUpdateVer='${escapeJs(u.latestVersion)}';renderUpdateBanner()">✕</button>
+          </div>
+        </div>
+        ${notes}
+      `;
+    }
+
+    async function doCheckUpdate(manual = false) {
+      const btn = document.getElementById('btn-check-update');
+      if (manual && btn) { btn.disabled = true; btn.textContent = '⏳ 检查中...'; }
+      try {
+        const res = await apiCall('/api/update-check', 'POST', { force: manual });
+        latestUpdateInfo = res;
+        if (manual) dismissedUpdateVer = '';
+        renderUpdateBanner();
+        if (manual) {
+          if (!res.ok) {
+            showToast(res.error || '检查更新失败');
+          } else if (res.hasUpdate) {
+            showToast(`发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），已显示在顶部！`);
+          } else {
+            showToast(`当前已是最新版本 v${res.currentVersion}（来源: ${res.source || 'GitHub'}）`);
+          }
+        }
+      } catch (e) {
+        if (manual) showToast('检查更新失败: ' + e.message);
+      } finally {
+        if (manual && btn) { btn.disabled = false; btn.textContent = '🔄 检查更新'; }
+      }
+    }
+
+    async function doApplyUpdate() {
+      if (isUpdatingApp || !latestUpdateInfo?.downloadUrl) return;
+      const ver = latestUpdateInfo.latestVersion;
+      if (!confirm(`确定增量热更新至 v${ver} 吗？\n\n• 仅更新程序脚本与托盘（约 100 KB）\n• 个人节点、订阅、模式配置完全保留\n• 更新期间代理不断网，旧版自动备份至 backup-prev`)) return;
+      isUpdatingApp = true;
+      renderUpdateBanner();
+      showToast(`正在下载并校验 v${ver}，请稍候（不断网）...`);
+      try {
+        const res = await apiCall('/api/update-apply', 'POST', {
+          downloadUrl: latestUpdateInfo.downloadUrl,
+          targetVersion: ver,
+          useProxy: latestUpdateInfo.useProxy,
+        });
+        latestUpdateInfo = null;
+        isUpdatingApp = false;
+        renderUpdateBanner();
+        if (res.isStandaloneConsole) {
+          showToast(`✅ ${res.message || '更新成功'}，3 秒后自动刷新控制台...`);
+          setTimeout(() => location.reload(), 3200);
+        } else {
+          showToast(`✅ ${res.message || '更新成功'}（独立页已自动刷新，侧边栏重开即生效）`);
+          setTimeout(refresh, 2500);
+        }
+      } catch (e) {
+        isUpdatingApp = false;
+        renderUpdateBanner();
+        showToast('更新失败（旧版未受影响）: ' + e.message);
+      }
+    }
+
     async function toggleLifecycle() {
       const cur = lastStatusSnapshot?.lifecycle || 'on-demand';
       const next = cur === 'on-demand' ? 'always-on' : 'on-demand';
@@ -1160,6 +1268,7 @@
     refresh();
     setInterval(refresh, 2500);
     setTimeout(() => { if (!document.hidden) doProbe(true); }, 600);
+    setTimeout(() => { if (!document.hidden) doCheckUpdate(false); }, 3500);
   </script>
 </body>
 </html>

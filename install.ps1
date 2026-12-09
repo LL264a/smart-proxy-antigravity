@@ -238,7 +238,7 @@ Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyCon
 Start-Sleep -Milliseconds 400
 
 New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
-$preserveFiles = @("nodes.json", "subscriptions.json", "mode.json", "config.yaml", "cf-config.json", "geo-cache.json")
+$preserveFiles = @("nodes.json", "subscriptions.json", "mode.json", "config.yaml", "cf-config.json", "cf-last-result.json", "update-config.json", "geo-cache.json")
 $backendSrc = Join-Path $srcDir "backend"
 Get-ChildItem -Path $backendSrc -File | ForEach-Object {
     $dest = Join-Path $TargetDir $_.Name

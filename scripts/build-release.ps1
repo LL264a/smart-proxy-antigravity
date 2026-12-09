@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "v2.0",
+    [string]$Version = "v2.1.0",
     [string]$MihomoPath = "",
     [string]$MmdbPath = "",
     [string]$NodeExePath = ""
@@ -31,6 +31,7 @@ foreach ($f in @(
     "auto-switch.vbs",
     "cf-optimize.ps1",
     "cf-optimize.vbs",
+    "update-self.ps1",
     "config.yaml",
     "mode.json"
 )) {

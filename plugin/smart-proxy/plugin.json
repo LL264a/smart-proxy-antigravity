@@ -1,8 +1,8 @@
 {
   "name": "smart-proxy",
   "displayName": "Smart Proxy 独立通道",
-  "version": "2.0.1",
-  "description": "Antigravity 专属独立代理 v2.0：首次零死锁接力、脱离反重力的独立浏览器控制台(19091)、60s运行期Watchdog故障自愈、快捷方式防覆盖自愈、Clash Verge防冲突自动注入、加密配置迁移包(.spbak)与CF动态优选。",
+  "version": "2.1.0",
+  "description": "Antigravity 专属独立代理 v2.1：按需随行启停、回源机房 CF Top-5 优选榜、在线增量热更新、脱离反重力独立控制台(19091)、60s Watchdog 断流自愈、快捷方式防覆盖与 Clash Verge 防冲突自动注入。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "对独立代理通道做一次全面体检并检查 Watchdog 和快捷方式状态",

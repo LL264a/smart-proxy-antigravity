@@ -115,7 +115,7 @@ namespace SmartProxyTray
 
             _tray = new NotifyIcon();
             _tray.Icon = _iconAmber;
-            _tray.Text = "Smart Proxy v2.0 正在检测...";
+            _tray.Text = "Smart Proxy 正在检测...";
             _tray.ContextMenuStrip = _menu;
             _tray.Visible = true;
             _tray.MouseUp += OnTrayMouseUp;

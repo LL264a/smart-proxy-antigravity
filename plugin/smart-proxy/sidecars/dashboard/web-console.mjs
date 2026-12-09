@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getApiRoutes, probeAll, startLifecycleMonitor, startWatchdog, WEB_CONSOLE_PORT } from './core.mjs';
 
+process.env.__SP_IS_WEB_CONSOLE = '1';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const routes = getApiRoutes();
 const routeMap = new Map(routes.map((r) => [`${r.method} ${r.path}`, r.handler]));

@@ -46,6 +46,7 @@ export const GEO_CACHE_JSON = join(BASE_DIR, 'geo-cache.json');
 export const MODE_JSON = join(BASE_DIR, 'mode.json');
 export const CF_CONFIG_JSON = join(BASE_DIR, 'cf-config.json');
 export const CF_LAST_RESULT_JSON = join(BASE_DIR, 'cf-last-result.json');
+export const UPDATE_CONFIG_JSON = join(BASE_DIR, 'update-config.json');
 export const TRAY_EXIT_SIGNAL = join(BASE_DIR, 'tray-exit.signal');
 export const WATCHDOG_LOCK = join(BASE_DIR, 'watchdog.lock');
 export const WATCHDOG_STATE_JSON = join(BASE_DIR, 'watchdog-state.json');
@@ -133,6 +134,233 @@ function inferCountryFromName(name) {
 
 export function loadSubs() {
   return loadJson(SUBS_JSON, []);
+}
+
+export function getCurrentVersion() {
+  try {
+    const pj = loadJson(join(__dirname, '..', '..', 'plugin.json'), null);
+    if (pj && pj.version) return String(pj.version).trim();
+  } catch {}
+  return '2.1.0';
+}
+
+export function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+const DEFAULT_GITHUB_REPO = 'LL264a/smart-proxy-antigravity';
+let updateCheckCache = null;
+
+async function fetchJsonWithCurl(url, useProxyMode = 'auto') {
+  const baseArgs = [
+    '-fsSL', '--ssl-no-revoke',
+    '--connect-timeout', '8', '--max-time', '15',
+    '-H', 'User-Agent: SmartProxy-Updater',
+    '-H', 'Accept: application/json',
+  ];
+  const attempts = [];
+  if (useProxyMode === false) {
+    attempts.push([...baseArgs, '--noproxy', '*', url]);
+  } else {
+    const proxyUp = await testTcpPort('127.0.0.1', MIXED_PORT, 250);
+    if (proxyUp) attempts.push([...baseArgs, '-x', `http://127.0.0.1:${MIXED_PORT}`, url]);
+    attempts.push([...baseArgs, '--noproxy', '*', url]);
+  }
+  let lastErr = null;
+  for (const args of attempts) {
+    try {
+      const { stdout } = await execFileAsync('curl.exe', args, { windowsHide: true, timeout: 18000, maxBuffer: 4 * 1024 * 1024 });
+      return JSON.parse(String(stdout || '').trim());
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('请求更新源失败');
+}
+
+function getUpdateSources() {
+  const sources = [];
+  const custom = loadJson(UPDATE_CONFIG_JSON, null);
+  if (custom && custom.repo) {
+    sources.push({
+      provider: String(custom.provider || 'gitea').toLowerCase(),
+      apiBase: String(custom.apiBase || '').replace(/\/+$/, ''),
+      repo: String(custom.repo).trim(),
+      useProxy: custom.useProxy === undefined ? false : custom.useProxy,
+      label: String(custom.label || (custom.provider === 'github' ? 'GitHub' : '私有镜像')),
+    });
+  }
+  if (!sources.some((s) => s.provider === 'github' && s.repo === DEFAULT_GITHUB_REPO)) {
+    sources.push({
+      provider: 'github',
+      apiBase: 'https://api.github.com',
+      repo: DEFAULT_GITHUB_REPO,
+      useProxy: 'auto',
+      label: 'GitHub',
+    });
+  }
+  return sources;
+}
+
+function isAllowedUpdateUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (host === 'github.com' || host === 'api.github.com' || host === 'codeload.github.com') return true;
+    const custom = loadJson(UPDATE_CONFIG_JSON, null);
+    if (custom && custom.apiBase) {
+      const cu = new URL(custom.apiBase);
+      if (cu.protocol === 'https:' && cu.hostname.toLowerCase() === host) return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function checkForUpdates(force = false) {
+  const currentVersion = getCurrentVersion();
+  if (!force && updateCheckCache && (Date.now() - updateCheckCache.checkedAt) < 10 * 60 * 1000) {
+    return {
+      ...updateCheckCache,
+      currentVersion,
+      hasUpdate: compareSemver(updateCheckCache.latestVersion, currentVersion) > 0,
+    };
+  }
+
+  const sources = getUpdateSources();
+  const errors = [];
+  for (const src of sources) {
+    try {
+      let rel = null;
+      if (src.provider === 'gitea' && src.apiBase) {
+        try {
+          rel = await fetchJsonWithCurl(`${src.apiBase}/api/v1/repos/${src.repo}/releases/latest`, src.useProxy);
+        } catch {
+          const list = await fetchJsonWithCurl(`${src.apiBase}/api/v1/repos/${src.repo}/releases?limit=1`, src.useProxy);
+          if (Array.isArray(list) && list.length) rel = list[0];
+        }
+      } else {
+        rel = await fetchJsonWithCurl(`https://api.github.com/repos/${src.repo}/releases/latest`, src.useProxy);
+      }
+
+      if (!rel || !rel.tag_name) continue;
+      const tag = String(rel.tag_name).trim();
+      const latestVersion = tag.replace(/^v/i, '');
+      const downloadUrl = src.provider === 'gitea' && src.apiBase
+        ? (rel.zipball_url || `${src.apiBase}/${src.repo}/archive/${encodeURIComponent(tag)}.zip`)
+        : `https://github.com/${src.repo}/archive/refs/tags/${encodeURIComponent(tag)}.zip`;
+      const releaseUrl = rel.html_url || (src.provider === 'gitea' && src.apiBase
+        ? `${src.apiBase}/${src.repo}/releases/tag/${encodeURIComponent(tag)}`
+        : `https://github.com/${src.repo}/releases/tag/${encodeURIComponent(tag)}`);
+
+      const result = {
+        ok: true,
+        currentVersion,
+        latestVersion,
+        tag,
+        hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+        source: src.label,
+        provider: src.provider,
+        useProxy: src.useProxy,
+        releaseName: String(rel.name || tag),
+        releaseNotes: String(rel.body || '').trim(),
+        releaseUrl,
+        downloadUrl,
+        publishedAt: String(rel.published_at || rel.created_at || ''),
+        checkedAt: Date.now(),
+      };
+      updateCheckCache = result;
+      return result;
+    } catch (e) {
+      errors.push(`${src.label}: ${e?.message || e}`);
+    }
+  }
+
+  return {
+    ok: false,
+    currentVersion,
+    latestVersion: currentVersion,
+    hasUpdate: false,
+    error: `检查更新失败（${errors.join('；')}）`,
+    checkedAt: Date.now(),
+  };
+}
+
+export async function applySelfUpdate(opts = {}) {
+  const updaterScript = join(BASE_DIR, 'update-self.ps1');
+  if (!existsSync(updaterScript)) {
+    throw new Error('未找到 update-self.ps1，请先手动更新一次便携包');
+  }
+
+  let downloadUrl = String(opts?.downloadUrl || '').trim();
+  let targetVersion = String(opts?.targetVersion || '').trim();
+  let useProxy = opts?.useProxy;
+
+  if (!downloadUrl) {
+    const info = await checkForUpdates(true);
+    if (!info.ok || !info.downloadUrl) throw new Error(info.error || '未能获取到更新下载地址');
+    downloadUrl = info.downloadUrl;
+    targetVersion = info.latestVersion;
+    useProxy = info.useProxy;
+  }
+
+  if (!isAllowedUpdateUrl(downloadUrl)) {
+    throw new Error('拒绝下载不受信任的更新地址');
+  }
+
+  const args = [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', updaterScript,
+    '-DownloadUrl', downloadUrl,
+    '-TargetVersion', targetVersion,
+    '-BaseDir', BASE_DIR,
+    '-PluginDir', join(__dirname, '..', '..'),
+  ];
+
+  if (useProxy !== false && await testTcpPort('127.0.0.1', MIXED_PORT, 250)) {
+    args.push('-ProxyUrl', `http://127.0.0.1:${MIXED_PORT}`);
+  }
+
+  const { stdout } = await execFileAsync('powershell.exe', args, { windowsHide: true, timeout: 100000, maxBuffer: 4 * 1024 * 1024 });
+  const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  let parsed = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { parsed = JSON.parse(lines[i]); break; } catch {}
+  }
+  if (!parsed) throw new Error('更新脚本未返回有效结果，请查看 auto-switch.log');
+  if (!parsed.ok) throw new Error(parsed.message || '更新失败');
+
+  updateCheckCache = null;
+  const isWebConsole = process.env.__SP_IS_WEB_CONSOLE === '1';
+
+  // Schedule clean detached restart of 19091 console + tray (NEVER touches mihomo-google.exe!)
+  setTimeout(() => {
+    const startVbs = join(BASE_DIR, '1-启动独立代理后台.vbs');
+    const restartPs = isWebConsole
+      ? `Start-Sleep -Milliseconds 1200; Start-Process wscript.exe -ArgumentList '"${startVbs}"' -WindowStyle Hidden`
+      : `Get-NetTCPConnection -LocalPort ${WEB_CONSOLE_PORT} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 900; Start-Process wscript.exe -ArgumentList '"${startVbs}"' -WindowStyle Hidden`;
+    try {
+      spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', restartPs], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
+    } catch {}
+    if (isWebConsole) {
+      setTimeout(() => process.exit(0), 250);
+    }
+  }, 800);
+
+  return { ...parsed, isStandaloneConsole: isWebConsole };
 }
 
 export function getModeState() {
@@ -1488,10 +1716,11 @@ export async function getFullStatus() {
   }
 
   const hasCfOptScript = existsSync(join(BASE_DIR, 'cf-optimize.ps1'));
+  const hasUpdater = existsSync(join(BASE_DIR, 'update-self.ps1'));
   const cfLastResult = normalizeCfResult(loadJson(CF_LAST_RESULT_JSON, null), nodes);
 
   return {
-    version: '2.0.1',
+    version: getCurrentVersion(),
     baseDir: BASE_DIR,
     consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
     bootstrapMode,
@@ -1508,6 +1737,7 @@ export async function getFullStatus() {
     clashVerge,
     watchdog,
     hasCfOptScript,
+    hasUpdater,
     cfLastResult,
     probing: Boolean(probingPromise),
     lastProbeAt,
@@ -1701,6 +1931,9 @@ export function getApiRoutes() {
       },
     },
     { method: 'GET', path: '/api/diagnostics', handler: async () => await runDiagnostics() },
+    { method: 'GET', path: '/api/update-check', handler: async () => await checkForUpdates(false) },
+    { method: 'POST', path: '/api/update-check', handler: async (data) => await checkForUpdates(Boolean(data?.force)) },
+    { method: 'POST', path: '/api/update-apply', handler: async (data) => await applySelfUpdate(data || {}) },
     {
       method: 'POST', path: '/api/lifecycle', handler: async (data) => {
         const lifecycle = await applyLifecycleMode(data?.lifecycle);
