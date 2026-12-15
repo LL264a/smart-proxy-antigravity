@@ -296,6 +296,18 @@
       opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 99; max-width: 92%;
     }
     .toast.show { opacity: 1; }
+    .modal-mask {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.52);
+      display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200;
+    }
+    .modal-card {
+      width: 100%; max-width: 390px; background: var(--sp-card); color: var(--sp-fg);
+      border: 1px solid var(--sp-border); border-radius: 12px; padding: 15px 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); display: flex; flex-direction: column; gap: 10px;
+    }
+    .modal-title { font-size: 14px; font-weight: 700; color: var(--sp-fg); }
+    .modal-desc { font-size: 12.5px; color: var(--sp-fg2); white-space: pre-wrap; line-height: 1.5; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   </style>
 </head>
 <body>
@@ -316,7 +328,7 @@
     <div id="bootstrap-banner" class="banner hidden"></div>
     <div id="detach-banner" class="banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <span>⚠️ 检测到 Antigravity 当前进程脱离了 17897 独立通道（通常是官方自动更新后重启导致）</span>
-      <button class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
+      <button id="btn-relaunch-agy" class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
     </div>
     <div id="update-banner" class="update-banner hidden"></div>
 
@@ -456,13 +468,23 @@
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
         <button class="btn" onclick="svc('restart')">🔄 重启内核</button>
         <button class="btn" onclick="svc('stop')">⏹ 停止内核</button>
-        <button class="btn btn-danger" onclick="if(confirm('确定停止独立代理并移除切网自检计划任务吗？')) svc('uninstall')">🗑 卸载服务</button>
+        <button class="btn btn-danger" onclick="confirmUninstall()">🗑 卸载服务</button>
       </div>
       <div id="log-box" class="log-box"></div>
     </div>
   </div>
 
   <div id="toast" class="toast"></div>
+  <div id="confirm-modal" class="modal-mask hidden">
+    <div class="modal-card">
+      <div id="confirm-title" class="modal-title"></div>
+      <div id="confirm-desc" class="modal-desc"></div>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn">取消</button>
+        <button id="confirm-ok" class="btn btn-primary">确定</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     const isStandalone = Boolean(window.__SP_STANDALONE__ || !window.sidecar?.fetch);
@@ -562,6 +584,32 @@
       el.classList.add('show');
       clearTimeout(window.__toastTimer);
       window.__toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    // Custom in-page confirm modal (never blocked by Antigravity Sidecar iframe sandbox!)
+    function spConfirm(title, desc, okLabel = '确定', danger = false) {
+      return new Promise((resolve) => {
+        const mask = document.getElementById('confirm-modal');
+        const tEl = document.getElementById('confirm-title');
+        const dEl = document.getElementById('confirm-desc');
+        const okBtn = document.getElementById('confirm-ok');
+        const cancelBtn = document.getElementById('confirm-cancel');
+        tEl.textContent = title || '请确认';
+        dEl.textContent = desc || '';
+        okBtn.textContent = okLabel;
+        okBtn.className = danger ? 'btn btn-danger' : 'btn btn-primary';
+        mask.classList.remove('hidden');
+        const close = (val) => {
+          mask.classList.add('hidden');
+          okBtn.onclick = null;
+          cancelBtn.onclick = null;
+          mask.onclick = null;
+          resolve(val);
+        };
+        okBtn.onclick = () => close(true);
+        cancelBtn.onclick = () => close(false);
+        mask.onclick = (e) => { if (e.target === mask) close(false); };
+      });
     }
 
     async function apiCall(path, method = 'GET', body = null) {
@@ -1081,7 +1129,12 @@
     async function doApplyUpdate() {
       if (isUpdatingApp || !latestUpdateInfo?.downloadUrl) return;
       const ver = latestUpdateInfo.latestVersion;
-      if (!confirm(`确定增量热更新至 v${ver} 吗？\n\n• 仅更新程序脚本与托盘（约 100 KB）\n• 个人节点、订阅、模式配置完全保留\n• 更新期间代理不断网，旧版自动备份至 backup-prev`)) return;
+      const ok = await spConfirm(
+        `热更新至 v${ver}`,
+        '• 仅更新程序脚本与托盘（约 100 KB）\n• 个人节点、订阅、模式配置完全保留\n• 更新期间代理不断网，旧版自动备份至 backup-prev',
+        '⬆️ 立即更新'
+      );
+      if (!ok) return;
       isUpdatingApp = true;
       renderUpdateBanner();
       showToast(`正在下载并校验 v${ver}，请稍候（不断网）...`);
@@ -1127,13 +1180,27 @@
     }
 
     async function doRelaunchAgy() {
-      if (!confirm('将关闭脱离代理的 Antigravity 窗口，并通过 17897 独立通道重新启动，确定吗？')) return;
+      const ok = await spConfirm(
+        '重启 Antigravity 接入独立通道',
+        '将自动关闭当前脱离代理的 Antigravity 窗口，并通过 17897 独立通道重新拉起（约 3 秒）。\n请确认未保存的编辑已保存。',
+        '🚀 立即重启'
+      );
+      if (!ok) return;
+      const btn = document.getElementById('btn-relaunch-agy');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在重启接入 17897...'; }
       try {
         await apiCall('/api/relaunch-agy', 'POST', {});
-        showToast('正在通过 17897 独立通道重启 Antigravity...');
+        showToast('已触发独立宿主重启 Antigravity，约 3 秒后自动重新拉起...');
+        setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = '🚀 一键重启接入独立通道'; } }, 8000);
       } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = '🚀 一键重启接入独立通道'; }
         showToast('重启失败: ' + e.message);
       }
+    }
+
+    async function confirmUninstall() {
+      const ok = await spConfirm('卸载后台服务', '确定停止独立代理内核并移除切网自检计划任务与自启项吗？', '确认卸载', true);
+      if (ok) svc('uninstall');
     }
 
     async function doSyncClashVerge() {
@@ -1218,7 +1285,8 @@
     }
 
     async function deleteNode(name) {
-      if (!confirm(`确定删除自建节点「${name}」吗？`)) return;
+      const ok = await spConfirm('删除自建节点', `确定删除自建节点「${name}」吗？`, '删除', true);
+      if (!ok) return;
       try { render(await apiCall('/api/delete-node', 'POST', { name })); showToast(`已删除: ${name}`); }
       catch (e) { showToast('删除失败: ' + e.message); }
     }
@@ -1252,7 +1320,8 @@
     }
 
     async function deleteSub(id, name) {
-      if (!confirm(`确定删除订阅「${name}」吗？`)) return;
+      const ok = await spConfirm('删除订阅', `确定删除订阅「${name}」吗？`, '删除', true);
+      if (!ok) return;
       try { render(await apiCall('/api/sub-delete', 'POST', { id })); showToast(`已删除订阅: ${name}`); }
       catch (e) { showToast('删除失败: ' + e.message); }
     }

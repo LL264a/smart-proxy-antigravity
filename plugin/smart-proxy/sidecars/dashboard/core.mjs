@@ -481,25 +481,37 @@ export function startLifecycleMonitor() {
       return;
     }
     let agyRunning = false;
+    let updaterRunning = false;
     try {
-      const { stdout } = await execFileAsync('tasklist.exe', ['/FI', 'IMAGENAME eq Antigravity.exe', '/NH'], { windowsHide: true, timeout: 2500 });
-      agyRunning = /Antigravity\.exe/i.test(stdout);
+      const { stdout } = await execFileAsync('tasklist.exe', ['/NH'], { windowsHide: true, timeout: 3000 });
+      agyRunning = /^Antigravity\.exe\b/im.test(stdout);
+      updaterRunning = /^(AntigravitySetup|AntigravityUserSetup|is-[A-Z0-9]+\.tmp|Update\.exe)/im.test(stdout);
     } catch {
       return;
     }
 
     if (agyRunning) {
+      if (sawAgy && agyGoneSince > 0) {
+        // Antigravity restarted (e.g. after official auto-update): auto-repair shortcuts immediately
+        repairShortcuts().catch(() => {});
+        agyProcCache = { ts: 0, running: true, hooked: false };
+      }
       sawAgy = true;
       agyGoneSince = 0;
       return;
     }
 
     if (!sawAgy) return;
+    if (updaterRunning) {
+      // Official installer is currently unpacking an update: keep Smart Proxy alive!
+      agyGoneSince = Date.now();
+      return;
+    }
     if (!agyGoneSince) {
       agyGoneSince = Date.now();
       return;
     }
-    if (Date.now() - agyGoneSince < 25_000) return;
+    if (Date.now() - agyGoneSince < 60_000) return;
 
     lifecycleShuttingDown = true;
     clearInterval(lifecycleTimer);
@@ -1498,12 +1510,17 @@ async function checkAgyProcessState() {
   if ((process.env.HTTP_PROXY || '').includes(String(MIXED_PORT)) || (process.env.HTTPS_PROXY || '').includes(String(MIXED_PORT))) {
     return { running: true, hooked: true };
   }
-  if (Date.now() - agyProcCache.ts < 8000) {
+  if (Date.now() - agyProcCache.ts < 12000) {
     return { running: agyProcCache.running, hooked: agyProcCache.hooked };
   }
   try {
+    const { stdout: tl } = await execFileAsync('tasklist.exe', ['/FI', 'IMAGENAME eq Antigravity.exe', '/NH'], { windowsHide: true, timeout: 2500 });
+    if (!/Antigravity\.exe/i.test(tl)) {
+      agyProcCache = { ts: Date.now(), running: false, hooked: false };
+      return { running: false, hooked: false };
+    }
     const { stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
+      '-NoProfile', '-Command',
       `$all = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" -ErrorAction SilentlyContinue); if ($all.Count -eq 0) { 'NONE' } elseif ($all | Where-Object { $_.CommandLine -like '*${MIXED_PORT}*' } | Select-Object -First 1) { 'HOOKED' } else { 'DETACHED' }`,
     ], { windowsHide: true, timeout: 3500 });
     const res = String(stdout || '').trim();
@@ -1950,10 +1967,41 @@ export function getApiRoutes() {
     },
     {
       method: 'POST', path: '/api/relaunch-agy', handler: async () => {
+        // When invoked from inside Antigravity Sidecar, delegate to standalone 19091 console
+        // so the relauncher lives completely outside Antigravity's process tree & Job Object (zero WMI / zero AMSI).
+        if (process.env.__SP_IS_WEB_CONSOLE !== '1') {
+          try {
+            const delegated = await new Promise((resolve, reject) => {
+              const req = httpRequest({
+                hostname: '127.0.0.1',
+                port: WEB_CONSOLE_PORT,
+                path: '/api/relaunch-agy',
+                method: 'POST',
+                timeout: 8000,
+                headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
+              }, (res) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('end', () => {
+                  if (res.statusCode >= 200 && res.statusCode < 300) resolve(true);
+                  else reject(new Error(`HTTP ${res.statusCode}`));
+                });
+              });
+              req.on('timeout', () => req.destroy(new Error('timeout')));
+              req.on('error', reject);
+              req.write('{}');
+              req.end();
+            });
+            if (delegated) {
+              agyProcCache = { ts: 0, running: false, hooked: false };
+              return { ok: true, delegated: true };
+            }
+          } catch {}
+        }
         await repairShortcuts().catch(() => {});
         const launcher = join(BASE_DIR, '3-启动Antigravity(独立通道).vbs');
         if (!existsSync(launcher)) throw new Error('未找到 3-启动Antigravity(独立通道).vbs');
-        spawn('wscript.exe', [launcher], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        spawn('wscript.exe', [launcher, '/relaunch'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
         appendLog('[反重力重挂] 已触发一键重启 Antigravity 重新接入 17897 独立通道');
         agyProcCache = { ts: 0, running: false, hooked: false };
         return { ok: true };

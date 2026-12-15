@@ -380,11 +380,13 @@ namespace SmartProxyTray
 
         private void OnLaunchAgy(object sender, EventArgs e)
         {
+            bool needRelaunch = _lastAgyDetached;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 RunHiddenAndWait("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(_baseDir, "auto-switch.ps1") + "\" -RepairShortcutsOnly");
-                RunHidden("wscript.exe", "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"");
-                Thread.Sleep(2500);
+                string vbsArgs = "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"" + (needRelaunch ? " /relaunch" : "");
+                RunHidden("wscript.exe", vbsArgs);
+                Thread.Sleep(3500);
                 TriggerPoll();
             });
         }
