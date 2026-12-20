@@ -315,7 +315,7 @@
     <div class="topbar">
       <div class="title-group">
         <span>🛡️ 独立代理通道</span>
-        <span id="ver-badge" class="ver-badge">v2.1.0</span>
+        <span id="ver-badge" class="ver-badge">v2.1.2</span>
         <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
         <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
       </div>
@@ -737,12 +737,39 @@
       bodyEl.innerHTML = loadingHtml + rowsHtml;
     }
 
+    function compareSemverClient(a, b) {
+      const pa = String(a || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+      const pb = String(b || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+      const len = Math.max(pa.length, pb.length, 3);
+      for (let i = 0; i < len; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+      }
+      return 0;
+    }
+
     function render(st) {
       lastStatusSnapshot = st;
       if (st && st.version) {
         const vb = document.getElementById('ver-badge');
         if (vb) vb.textContent = 'v' + st.version;
         document.title = `独立代理通道 v${st.version}`;
+        if (latestUpdateInfo?.ok && latestUpdateInfo.latestVersion) {
+          latestUpdateInfo.currentVersion = st.version;
+          const hasUpd = compareSemverClient(latestUpdateInfo.latestVersion, st.version) > 0;
+          if (latestUpdateInfo.hasUpdate !== hasUpd) {
+            latestUpdateInfo.hasUpdate = hasUpd;
+            renderUpdateBanner();
+          }
+        }
+      }
+      if (st && st.coreVersion && latestCoreUpdateInfo?.ok && latestCoreUpdateInfo.latestVersion) {
+        latestCoreUpdateInfo.currentVersion = st.coreVersion;
+        const hasCoreUpd = compareSemverClient(latestCoreUpdateInfo.latestVersion, st.coreVersion) > 0;
+        if (latestCoreUpdateInfo.hasUpdate !== hasCoreUpd) {
+          latestCoreUpdateInfo.hasUpdate = hasCoreUpd;
+          renderCoreUpdateBanner();
+        }
       }
       if (st && st.cfLastResult) latestCfData = st.cfLastResult;
       const pill = document.getElementById('run-pill');
