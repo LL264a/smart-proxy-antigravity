@@ -331,6 +331,7 @@
       <button id="btn-relaunch-agy" class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
     </div>
     <div id="update-banner" class="update-banner hidden"></div>
+    <div id="core-update-banner" class="update-banner hidden" style="border-color:rgba(22,163,74,0.45);background:var(--green-bg)"></div>
 
     <!-- 当前生效出口卡片 -->
     <div class="card">
@@ -462,6 +463,7 @@
       <div class="action-grid">
         <button id="btn-diag" class="btn btn-primary" onclick="runDiag()">🩺 全面体检</button>
         <button id="btn-check-update" class="btn" onclick="doCheckUpdate(true)">🔄 检查更新</button>
+        <button id="btn-check-core-update" class="btn" onclick="doCheckCoreUpdate(true)">🧩 检查内核更新</button>
         <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
@@ -498,6 +500,9 @@
     let latestUpdateInfo = null;
     let dismissedUpdateVer = '';
     let isUpdatingApp = false;
+    let latestCoreUpdateInfo = null;
+    let dismissedCoreUpdateVer = '';
+    let isUpdatingCore = false;
     const AUTO_PROBE_MS = 30000;
     let autoProbeEnabled = localStorage.getItem('sp_auto_probe') !== '0';
     let autoProbeTimer = null;
@@ -906,11 +911,15 @@
       const lifeChip = isOnDemand
         ? `<span class="check-chip ok">🚀 仅随反重力启停(不开机自启)</span>`
         : `<span class="check-chip">📌 开机常驻后台</span>`;
+      const coreVerTxt = st.coreVersion || '--';
+      const coreHasUpd = Boolean(latestCoreUpdateInfo?.ok && latestCoreUpdateInfo?.hasUpdate);
+      const coreChip = `<span class="check-chip ${coreHasUpd ? 'warn' : (st.running ? 'ok' : '')}" title="${coreHasUpd ? '发现新版本 ' + escapeHtml(latestCoreUpdateInfo.latestVersion) : 'Mihomo 核心版本'}">⚙️ 内核 ${escapeHtml(coreVerTxt)}${coreHasUpd ? ' → ' + escapeHtml(latestCoreUpdateInfo.latestVersion) : ''}</span>`;
       const detachBanner = document.getElementById('detach-banner');
       if (detachBanner) detachBanner.classList.toggle('hidden', !sys.agyDetached);
 
       document.getElementById('sys-checks').innerHTML = `
         <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
+        ${coreChip}
         ${lifeChip}
         <span class="check-chip ${sys.taskRegistered ? 'ok' : 'warn'}">${sys.taskRegistered ? '✅' : '⚠️'} 切网自愈触发器</span>
         ${agyChip}
@@ -922,7 +931,7 @@
       if (lifeBtn) {
         lifeBtn.textContent = isOnDemand ? '📌 改回开机常驻' : '🚀 改为仅随反重力启停';
         lifeBtn.title = isOnDemand
-          ? '当前不开机自启，仅随 Antigravity 启动并在退出 25 秒后自动关闭后台'
+          ? '当前不开机自启，仅随 Antigravity 启动并在退出 60 秒后自动关闭后台'
           : '当前开机自启并全天候后台运行，点击可改为仅随 Antigravity 按需启停';
       }
 
@@ -1050,7 +1059,8 @@
           <div class="diag-row"><span>4. 后台计划任务</span><span>AutoSwitch:${d.taskAutoSwitch ? '✅' : '⚠️'} · CFOptimize:${d.taskCfOptimize ? '✅' : '—'}</span></div>
           <div class="diag-row"><span>5. Clash Verge 防冲突</span><span>${cvTxt}</span></div>
           <div class="diag-row"><span>6. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
-          <div class="diag-row"><span>7. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
+          <div class="diag-row"><span>7. Mihomo 内核版本</span><span>${escapeHtml(d.coreVersion || '未知')}</span></div>
+          <div class="diag-row"><span>8. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
         `;
         showToast(d.google?.ok ? '通道全面体检完成：状态健康' : '体检完成：发现需关注项，请看明细');
       } catch (e) {
@@ -1158,6 +1168,94 @@
         isUpdatingApp = false;
         renderUpdateBanner();
         showToast('更新失败（旧版未受影响）: ' + e.message);
+      }
+    }
+
+    function renderCoreUpdateBanner() {
+      const el = document.getElementById('core-update-banner');
+      if (!el) return;
+      const u = latestCoreUpdateInfo;
+      if (!u || !u.ok || !u.hasUpdate || dismissedCoreUpdateVer === u.latestVersion) {
+        el.classList.add('hidden');
+        return;
+      }
+      el.classList.remove('hidden');
+      const notes = u.releaseNotes ? `<div class="update-notes">${escapeHtml(u.releaseNotes)}</div>` : '';
+      const linkHtml = u.releaseUrl
+        ? `<a href="${escapeHtml(u.releaseUrl)}" target="_blank" rel="noopener" style="color:var(--green);font-weight:600;text-decoration:none">查看内核日志 ↗</a>`
+        : '';
+      const sizeMb = u.assetSize ? ` · ${(u.assetSize / 1048576).toFixed(1)} MB` : '';
+      const hasCoreUpdater = lastStatusSnapshot ? lastStatusSnapshot.hasCoreUpdater !== false : true;
+      el.innerHTML = `
+        <div class="update-banner-top">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>🧩 发现 Mihomo 内核新版本 ${escapeHtml(u.latestVersion)}</b>
+            <span style="color:var(--sp-muted)">（当前 ${escapeHtml(u.currentVersion || '--')}${sizeMb}）</span>
+            ${linkHtml}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${hasCoreUpdater && u.downloadUrl
+              ? `<button id="btn-apply-core-update" class="btn btn-sm btn-primary" ${isUpdatingCore ? 'disabled' : ''} onclick="doApplyCoreUpdate()">${isUpdatingCore ? '⏳ 更新内核中...' : '⬆️ 一键更新内核'}</button>`
+              : ''}
+            <button class="btn-icon" title="暂时忽略" onclick="dismissedCoreUpdateVer='${escapeJs(u.latestVersion)}';renderCoreUpdateBanner()">✕</button>
+          </div>
+        </div>
+        ${notes}
+      `;
+    }
+
+    async function doCheckCoreUpdate(manual = false) {
+      const btn = document.getElementById('btn-check-core-update');
+      if (manual && btn) { btn.disabled = true; btn.textContent = '⏳ 检查内核...'; }
+      try {
+        const res = await apiCall('/api/core-update-check', 'POST', { force: manual });
+        latestCoreUpdateInfo = res;
+        if (manual) dismissedCoreUpdateVer = '';
+        renderCoreUpdateBanner();
+        if (lastStatusSnapshot) render(lastStatusSnapshot);
+        if (manual) {
+          if (!res.ok) {
+            showToast(res.error || '检查内核更新失败');
+          } else if (res.hasUpdate) {
+            showToast(`发现 Mihomo 内核新版本 ${res.latestVersion}（当前 ${res.currentVersion || '--'}），已显示在顶部！`);
+          } else {
+            showToast(`Mihomo 内核已是最新版 ${res.currentVersion || res.latestVersion}（MetaCubeX/mihomo）`);
+          }
+        }
+      } catch (e) {
+        if (manual) showToast('检查内核更新失败: ' + e.message);
+      } finally {
+        if (manual && btn) { btn.disabled = false; btn.textContent = '🧩 检查内核更新'; }
+      }
+    }
+
+    async function doApplyCoreUpdate() {
+      if (isUpdatingCore || !latestCoreUpdateInfo?.downloadUrl) return;
+      const ver = latestCoreUpdateInfo.latestVersion;
+      const ok = await spConfirm(
+        `更新 Mihomo 内核至 ${ver}`,
+        '• 自动下载官方 Windows x64 兼容包并校验 SHA-256\n• 替换前会先用新内核测试现有 config.yaml\n• 切换时代理会瞬断约 1~2 秒，失败自动回滚至 backup-core',
+        '⬆️ 立即更新内核'
+      );
+      if (!ok) return;
+      isUpdatingCore = true;
+      renderCoreUpdateBanner();
+      showToast(`正在下载并校验 Mihomo ${ver}...`);
+      try {
+        const res = await apiCall('/api/core-update-apply', 'POST', {
+          downloadUrl: latestCoreUpdateInfo.downloadUrl,
+          targetVersion: ver,
+          expectedSha256: latestCoreUpdateInfo.expectedSha256 || '',
+        });
+        latestCoreUpdateInfo = null;
+        isUpdatingCore = false;
+        renderCoreUpdateBanner();
+        showToast(`✅ ${res.message || ('内核已更新至 ' + ver)}`);
+        setTimeout(refresh, 1000);
+      } catch (e) {
+        isUpdatingCore = false;
+        renderCoreUpdateBanner();
+        showToast('内核更新失败（已保留/回滚旧版）: ' + e.message);
       }
     }
 
@@ -1338,6 +1436,7 @@
     setInterval(refresh, 2500);
     setTimeout(() => { if (!document.hidden) doProbe(true); }, 600);
     setTimeout(() => { if (!document.hidden) doCheckUpdate(false); }, 3500);
+    setTimeout(() => { if (!document.hidden) doCheckCoreUpdate(false); }, 5500);
   </script>
 </body>
 </html>

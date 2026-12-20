@@ -158,7 +158,10 @@ export function compareSemver(a, b) {
 }
 
 const DEFAULT_GITHUB_REPO = 'LL264a/smart-proxy-antigravity';
+const MIHOMO_CORE_REPO = 'MetaCubeX/mihomo';
 let updateCheckCache = null;
+let coreUpdateCheckCache = null;
+let coreVersionCache = { ts: 0, version: '' };
 
 async function fetchJsonWithCurl(url, useProxyMode = 'auto') {
   const baseArgs = [
@@ -361,6 +364,168 @@ export async function applySelfUpdate(opts = {}) {
   }, 800);
 
   return { ...parsed, isStandaloneConsole: isWebConsole };
+}
+
+export async function getCoreVersion(liveApiVersion = '', forceLive = false) {
+  if (liveApiVersion) {
+    const v = String(liveApiVersion).trim();
+    const norm = v.startsWith('v') ? v : `v${v}`;
+    coreVersionCache = { ts: Date.now(), version: norm };
+    return norm;
+  }
+  if (!forceLive && coreVersionCache.version && (Date.now() - coreVersionCache.ts) < 10_000) {
+    return coreVersionCache.version;
+  }
+  try {
+    const rv = await mihomoApi('GET', '/version', null, 1200);
+    if (rv && rv.version) {
+      const v = String(rv.version).trim();
+      const norm = v.startsWith('v') ? v : `v${v}`;
+      coreVersionCache = { ts: Date.now(), version: norm };
+      return norm;
+    }
+  } catch {}
+  if (coreVersionCache.version && (Date.now() - coreVersionCache.ts) < 60_000) {
+    return coreVersionCache.version;
+  }
+  if (existsSync(MIHOMO_EXE)) {
+    try {
+      const { stdout } = await execFileAsync(MIHOMO_EXE, ['-v'], { windowsHide: true, timeout: 4000 });
+      const m = String(stdout || '').match(/(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)/);
+      if (m) {
+        const norm = m[1].startsWith('v') ? m[1] : `v${m[1]}`;
+        coreVersionCache = { ts: Date.now(), version: norm };
+        return norm;
+      }
+    } catch {}
+  }
+  return coreVersionCache.version || '';
+}
+
+function isAllowedCoreUpdateUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'github.com'
+      || host === 'api.github.com'
+      || host === 'objects.githubusercontent.com'
+      || host === 'release-assets.githubusercontent.com';
+  } catch {}
+  return false;
+}
+
+function pickWindowsMihomoAsset(assets = [], tag = '') {
+  const list = Array.isArray(assets) ? assets : [];
+  const patterns = [
+    /^mihomo-windows-amd64-compatible-v\d+\.\d+\.\d+.*\.zip$/i,
+    /^mihomo-windows-amd64-v\d+\.\d+\.\d+\.zip$/i,
+    /^mihomo-windows-amd64-v1-v\d+\.\d+\.\d+.*\.zip$/i,
+  ];
+  for (const re of patterns) {
+    const hit = list.find((a) => re.test(String(a?.name || '')) && !/go12[0-9]/i.test(String(a?.name || '')));
+    if (hit && hit.browser_download_url) return hit;
+  }
+  // Fallback if tag is prefixed/suffixed differently
+  return list.find((a) => /^mihomo-windows-amd64/i.test(String(a?.name || '')) && /\.zip$/i.test(String(a?.name || '')) && !/go12[0-9]/i.test(String(a?.name || '')) && (!tag || String(a?.name || '').includes(tag))) || null;
+}
+
+export async function checkCoreUpdate(force = false) {
+  const currentVersion = await getCoreVersion('', force);
+  if (!force && coreUpdateCheckCache && (Date.now() - coreUpdateCheckCache.checkedAt) < 30 * 60 * 1000) {
+    return {
+      ...coreUpdateCheckCache,
+      currentVersion,
+      hasUpdate: Boolean(currentVersion && compareSemver(coreUpdateCheckCache.latestVersion, currentVersion) > 0),
+    };
+  }
+
+  try {
+    const rel = await fetchJsonWithCurl(`https://api.github.com/repos/${MIHOMO_CORE_REPO}/releases/latest`, 'auto');
+    if (!rel || !rel.tag_name) throw new Error('上游未返回有效版本信息');
+    const tag = String(rel.tag_name).trim();
+    const latestVersion = tag.startsWith('v') ? tag : `v${tag}`;
+    const asset = pickWindowsMihomoAsset(rel.assets, tag);
+    const shaMatch = String(asset?.digest || '').match(/^sha256:([0-9a-f]{64})$/i);
+    const result = {
+      ok: true,
+      currentVersion,
+      latestVersion,
+      tag,
+      hasUpdate: Boolean(currentVersion && compareSemver(latestVersion, currentVersion) > 0),
+      source: 'MetaCubeX/mihomo',
+      assetName: String(asset?.name || ''),
+      assetSize: Number(asset?.size || 0),
+      expectedSha256: shaMatch ? shaMatch[1] : '',
+      downloadUrl: String(asset?.browser_download_url || ''),
+      releaseUrl: String(rel.html_url || `https://github.com/${MIHOMO_CORE_REPO}/releases/tag/${encodeURIComponent(tag)}`),
+      releaseNotes: String(rel.body || '').trim(),
+      publishedAt: String(rel.published_at || ''),
+      checkedAt: Date.now(),
+    };
+    coreUpdateCheckCache = result;
+    return result;
+  } catch (e) {
+    return {
+      ok: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      error: `检查 Mihomo 内核更新失败: ${e?.message || e}`,
+      checkedAt: Date.now(),
+    };
+  }
+}
+
+export async function applyCoreUpdate(opts = {}) {
+  const updaterScript = join(BASE_DIR, 'update-core.ps1');
+  if (!existsSync(updaterScript)) {
+    throw new Error('未找到 update-core.ps1，请先升级 Smart Proxy 插件或手动更新内核');
+  }
+
+  let downloadUrl = String(opts?.downloadUrl || '').trim();
+  let targetVersion = String(opts?.targetVersion || '').trim();
+  let expectedSha256 = String(opts?.expectedSha256 || '').trim();
+
+  if (!downloadUrl) {
+    const info = await checkCoreUpdate(true);
+    if (!info.ok || !info.downloadUrl) throw new Error(info.error || '未能获取到内核下载地址');
+    downloadUrl = info.downloadUrl;
+    targetVersion = info.latestVersion;
+    expectedSha256 = info.expectedSha256 || '';
+  }
+
+  if (!isAllowedCoreUpdateUrl(downloadUrl)) {
+    throw new Error('拒绝下载不受信任的内核地址');
+  }
+
+  const args = [
+    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', updaterScript,
+    '-DownloadUrl', downloadUrl,
+    '-TargetVersion', targetVersion,
+    '-BaseDir', BASE_DIR,
+  ];
+  if (/^[0-9a-f]{64}$/i.test(expectedSha256)) {
+    args.push('-ExpectedSha256', expectedSha256);
+  }
+  if (await testTcpPort('127.0.0.1', MIXED_PORT, 250)) {
+    args.push('-ProxyUrl', `http://127.0.0.1:${MIXED_PORT}`);
+  }
+
+  const { stdout } = await execFileAsync('powershell.exe', args, { windowsHide: true, timeout: 160000, maxBuffer: 4 * 1024 * 1024 });
+  const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  let parsed = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { parsed = JSON.parse(lines[i]); break; } catch {}
+  }
+  if (!parsed) throw new Error('内核更新脚本未返回有效结果，请查看 auto-switch.log');
+  if (!parsed.ok) throw new Error(parsed.message || '内核更新失败');
+
+  coreUpdateCheckCache = null;
+  coreVersionCache = { ts: Date.now(), version: String(parsed.toVersion || targetVersion) };
+  await probeAll(false).catch(() => {});
+  return parsed;
 }
 
 export function getModeState() {
@@ -1477,18 +1642,20 @@ async function checkTrayRunning() {
 }
 
 export async function runDiagnostics() {
-  const [sys, google, shortcuts, cv, consoleUp, trayUp] = await Promise.all([
+  const [sys, google, shortcuts, cv, consoleUp, trayUp, coreVersion] = await Promise.all([
     checkSystemState(),
     checkGoogle204ViaProxy(4),
     checkShortcutStatus(),
     Promise.resolve(getClashVergeStatus()),
     testTcpPort('127.0.0.1', WEB_CONSOLE_PORT, 400),
     checkTrayRunning(),
+    getCoreVersion('', true),
   ]);
   const wd = loadJson(WATCHDOG_STATE_JSON, null);
   return {
     checkedAt: Date.now(),
     baseDir: BASE_DIR,
+    coreVersion,
     consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
     consoleUp,
     trayUp,
@@ -1734,10 +1901,13 @@ export async function getFullStatus() {
 
   const hasCfOptScript = existsSync(join(BASE_DIR, 'cf-optimize.ps1'));
   const hasUpdater = existsSync(join(BASE_DIR, 'update-self.ps1'));
+  const hasCoreUpdater = existsSync(join(BASE_DIR, 'update-core.ps1'));
+  const coreVersion = await getCoreVersion();
   const cfLastResult = normalizeCfResult(loadJson(CF_LAST_RESULT_JSON, null), nodes);
 
   return {
     version: getCurrentVersion(),
+    coreVersion,
     baseDir: BASE_DIR,
     consoleUrl: `http://127.0.0.1:${WEB_CONSOLE_PORT}`,
     bootstrapMode,
@@ -1755,6 +1925,7 @@ export async function getFullStatus() {
     watchdog,
     hasCfOptScript,
     hasUpdater,
+    hasCoreUpdater,
     cfLastResult,
     probing: Boolean(probingPromise),
     lastProbeAt,
@@ -1951,6 +2122,9 @@ export function getApiRoutes() {
     { method: 'GET', path: '/api/update-check', handler: async () => await checkForUpdates(false) },
     { method: 'POST', path: '/api/update-check', handler: async (data) => await checkForUpdates(Boolean(data?.force)) },
     { method: 'POST', path: '/api/update-apply', handler: async (data) => await applySelfUpdate(data || {}) },
+    { method: 'GET', path: '/api/core-update-check', handler: async () => await checkCoreUpdate(false) },
+    { method: 'POST', path: '/api/core-update-check', handler: async (data) => await checkCoreUpdate(Boolean(data?.force)) },
+    { method: 'POST', path: '/api/core-update-apply', handler: async (data) => await applyCoreUpdate(data || {}) },
     {
       method: 'POST', path: '/api/lifecycle', handler: async (data) => {
         const lifecycle = await applyLifecycleMode(data?.lifecycle);

@@ -24,7 +24,9 @@ backend/tray-state.txt
 backend/tray-src.sha256
 backend/tray-exit.signal
 backend/backup-prev/
+backend/backup-core/
 backend/_update_stage/
+backend/_core_update_stage/
 backend/task-*.xml
 backend/providers/
 backend/*.tmp.yaml
