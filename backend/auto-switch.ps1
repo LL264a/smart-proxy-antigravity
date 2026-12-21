@@ -103,12 +103,23 @@ if ($RepairShortcutsOnly) {
     exit 0
 }
 
-# Prevent duplicate concurrent runs on bursty Windows network/wake events
-$createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, "Global\ClashGoogleAutoSwitchLock", [ref]$createdNew)
-if (-not $createdNew) { exit 0 }
-
+# Prevent duplicate concurrent runs on bursty Windows network/wake events.
+# When invoked with -Immediate (user launching Antigravity), wait for any in-flight wake/net refresh
+# instead of exiting early before the proxy is ready.
+$mutex = New-Object System.Threading.Mutex($false, "Global\ClashGoogleAutoSwitchLock")
+$hasLock = $false
 try {
+    $waitMs = if ($Immediate) { 15000 } else { 0 }
+    try {
+        $hasLock = $mutex.WaitOne($waitMs, $false)
+    } catch [System.Threading.AbandonedMutexException] {
+        $hasLock = $true
+    }
+    if (-not $hasLock) { exit 0 }
+
+    # Always keep shortcuts mounted even in on-demand mode when Antigravity is closed
+    Repair-AgyShortcuts | Out-Null
+
     # In on-demand lifecycle mode (default), background network/wake triggers must NOT launch proxy when Antigravity is closed
     if (-not $Immediate) {
         $lifecycle = "on-demand"
@@ -315,22 +326,76 @@ rules:
         }
     }
 
-    function Restart-MihomoClean {
-        Stop-Process -Name "mihomo-google" -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 400
-        Start-Process -FilePath (Join-Path $baseDir "mihomo-google.exe") -ArgumentList @("-d", $baseDir) -WindowStyle Hidden
-        for ($i = 0; $i -lt 16; $i++) {
-            Start-Sleep -Milliseconds 500
-            $v = Invoke-MihomoJson "http://127.0.0.1:19090/version" 2
-            if ($v -and $v.version) { return $true }
+    function Has-ConfiguredUpstreams {
+        $nodesFile = Join-Path $baseDir "nodes.json"
+        $subsFile  = Join-Path $baseDir "subscriptions.json"
+        if (Test-Path $nodesFile) {
+            try {
+                $nRaw = Get-Content $nodesFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($nRaw -and @($nRaw).Count -gt 0) { return $true }
+            } catch {}
+        }
+        if (Test-Path $subsFile) {
+            try {
+                $sRaw = Get-Content $subsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($sRaw -and (@($sRaw | Where-Object { $_.enabled -and $_.url }).Count -gt 0)) { return $true }
+            } catch {}
         }
         return $false
     }
 
+    function Apply-ManualLockIfNeeded {
+        $modeFileLocal = Join-Path $baseDir "mode.json"
+        if (Test-Path $modeFileLocal) {
+            try {
+                $mLocal = Get-Content $modeFileLocal -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($mLocal.mode -eq "manual" -and $mLocal.lockedProxy) {
+                    $apiUrlLocal = "http://127.0.0.1:19090/proxies/Google%E4%B8%93%E7%BA%BF"
+                    $lockBodyLocal = (@{ name = [string]$mLocal.lockedProxy } | ConvertTo-Json -Compress)
+                    Invoke-MihomoReq "PUT" $apiUrlLocal $lockBodyLocal 4 | Out-Null
+                    return [string]$mLocal.lockedProxy
+                }
+            } catch {}
+        }
+        return ""
+    }
+
+    function Wait-MihomoReady($maxWaitSec = 10) {
+        $deadline = (Get-Date).AddSeconds($maxWaitSec)
+        while ((Get-Date) -lt $deadline) {
+            $v = Invoke-MihomoJson "http://127.0.0.1:19090/version" 1
+            if ($v -and $v.version -and (Test-TcpPort 17897 250)) {
+                return $true
+            }
+            Start-Sleep -Milliseconds 300
+        }
+        return $false
+    }
+
+    function Restart-MihomoClean {
+        Stop-Process -Name "mihomo-google" -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 400
+        Start-Process -FilePath (Join-Path $baseDir "mihomo-google.exe") -ArgumentList @("-d", $baseDir) -WindowStyle Hidden
+        return (Wait-MihomoReady 12)
+    }
+
     function Ensure-MihomoHealthy($onNetChange = $false) {
-        $proc = Get-Process -Name "mihomo-google" -ErrorAction SilentlyContinue
-        $v = if ($proc) { Invoke-MihomoJson "http://127.0.0.1:19090/version" 2 } else { $null }
-        if (-not ($v -and $v.version)) {
+        $proc = Get-Process -Name "mihomo-google" -ErrorAction SilentlyContinue | Select-Object -First 1
+        $ready = $false
+        if ($proc) {
+            $v = Invoke-MihomoJson "http://127.0.0.1:19090/version" 2
+            if ($v -and $v.version -and (Test-TcpPort 17897 250)) {
+                $ready = $true
+            } else {
+                # Do not prematurely kill a freshly spawned mihomo-google.exe during cold start (e.g. after reboot/hibernate)
+                $ageSec = 999
+                try { $ageSec = ((Get-Date) - $proc.StartTime).TotalSeconds } catch {}
+                if ($ageSec -lt 12) {
+                    $ready = Wait-MihomoReady 10
+                }
+            }
+        }
+        if (-not $ready) {
             Restart-MihomoClean | Out-Null
             return "restarted"
         }
@@ -338,9 +403,12 @@ rules:
             Invoke-MihomoReq "DELETE" "http://127.0.0.1:19090/connections" $null 2 | Out-Null
             $cfgBody = (@{ path = (Join-Path $baseDir "config.yaml") } | ConvertTo-Json -Compress)
             Invoke-MihomoReq "PUT" "http://127.0.0.1:19090/configs?force=true" $cfgBody 4 | Out-Null
+            Wait-MihomoReady 5 | Out-Null
+            Apply-ManualLockIfNeeded | Out-Null
             $code = & curl.exe -o NUL -s --max-time 5 -x http://127.0.0.1:17897 --ssl-no-revoke -w "%{http_code}" "https://www.google.com/generate_204"
             if ($code -ne "204") {
                 Restart-MihomoClean | Out-Null
+                Apply-ManualLockIfNeeded | Out-Null
                 return "restarted-after-fail"
             }
             return "hot-reloaded"
@@ -421,10 +489,18 @@ rules:
         $healthAction = Ensure-MihomoHealthy $true
     } else {
         $healthAction = Ensure-MihomoHealthy $false
+        # Even if mihomo survived hibernate/sleep, verify the tunnel isn't stuck on stale sockets/DNS
+        if ($healthAction -eq "ok" -and (Has-ConfiguredUpstreams)) {
+            if (-not (Test-ProxyGoogle204 17897 2)) {
+                $netInfo = Wait-IPv4Ready 10
+                & ipconfig.exe /flushdns | Out-Null
+                $healthAction = Ensure-MihomoHealthy $true
+            }
+        } elseif ($healthAction -eq "restarted" -and (Has-ConfiguredUpstreams)) {
+            # Ensure freshly started core passes ready check after cold boot/hibernate
+            Wait-MihomoReady 5 | Out-Null
+        }
     }
-
-    # P1: Self-heal shortcuts if Antigravity auto-update overwrote them
-    Repair-AgyShortcuts | Out-Null
 
     # P0: Ensure standalone browser console (19091) + Watchdog is alive
     Ensure-StandaloneConsole
@@ -463,5 +539,10 @@ rules:
     Write-Log "$reason | 生效: [$nowActive]"
     Write-Output "$reason | 生效: [$nowActive]"
 } finally {
-    if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
+    if ($mutex) {
+        if ($hasLock) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        $mutex.Dispose()
+    }
 }
