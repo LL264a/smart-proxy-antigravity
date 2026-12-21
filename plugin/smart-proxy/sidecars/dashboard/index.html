@@ -315,7 +315,7 @@
     <div class="topbar">
       <div class="title-group">
         <span>🛡️ 独立代理通道</span>
-        <span id="ver-badge" class="ver-badge">v2.1.2</span>
+        <span id="ver-badge" class="ver-badge">v2.1.3</span>
         <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
         <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
       </div>
@@ -328,7 +328,7 @@
     <div id="bootstrap-banner" class="banner hidden"></div>
     <div id="detach-banner" class="banner hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <span>⚠️ 检测到 Antigravity 当前进程脱离了 17897 独立通道（通常是官方自动更新后重启导致）</span>
-      <button id="btn-relaunch-agy" class="btn btn-sm btn-primary" onclick="doRelaunchAgy()">🚀 一键重启接入独立通道</button>
+      <button id="btn-relaunch-agy" class="btn btn-sm btn-primary" onclick="doRelaunchAgy(true)">🚀 一键重启接入独立通道</button>
     </div>
     <div id="update-banner" class="update-banner hidden"></div>
     <div id="core-update-banner" class="update-banner hidden" style="border-color:rgba(22,163,74,0.45);background:var(--green-bg)"></div>
@@ -468,6 +468,7 @@
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
+        <button id="btn-restart-agy" class="btn" onclick="doRelaunchAgy(false)" title="通过 17897 独立通道重启 Antigravity（代理内核不受影响）">🔁 重启反重力</button>
         <button class="btn" onclick="svc('restart')">🔄 重启内核</button>
         <button class="btn" onclick="svc('stop')">⏹ 停止内核</button>
         <button class="btn btn-danger" onclick="confirmUninstall()">🗑 卸载服务</button>
@@ -1304,21 +1305,38 @@
       }
     }
 
-    async function doRelaunchAgy() {
-      const ok = await spConfirm(
-        '重启 Antigravity 接入独立通道',
-        '将自动关闭当前脱离代理的 Antigravity 窗口，并通过 17897 独立通道重新拉起（约 3 秒）。\n请确认未保存的编辑已保存。',
-        '🚀 立即重启'
-      );
+    let isRelaunchingAgy = false;
+    async function doRelaunchAgy(isDetachFix = false) {
+      if (isRelaunchingAgy) return;
+      const agyRunning = lastStatusSnapshot?.sys?.agyRunning !== false;
+      const title = isDetachFix
+        ? '重启 Antigravity 接入独立通道'
+        : (agyRunning ? '重启 Antigravity' : '启动 Antigravity');
+      const desc = isDetachFix
+        ? '将自动关闭当前脱离代理的 Antigravity 窗口，并通过 17897 独立通道重新拉起（约 3 秒）。\n请确认未保存的编辑已保存。'
+        : (agyRunning
+          ? '将关闭当前 Antigravity 窗口（含语言服务），并通过 17897 独立通道重新启动（约 3 秒）。\n代理内核与节点配置不受影响；请确认未保存的编辑已保存。'
+          : '当前未检测到运行中的 Antigravity，将直接通过 17897 独立通道启动它。');
+      const okLabel = isDetachFix ? '🚀 立即重启' : (agyRunning ? '🔁 立即重启' : '🚀 立即启动');
+      const ok = await spConfirm(title, desc, okLabel);
       if (!ok) return;
-      const btn = document.getElementById('btn-relaunch-agy');
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在重启接入 17897...'; }
+
+      isRelaunchingAgy = true;
+      const bannerBtn = document.getElementById('btn-relaunch-agy');
+      const actionBtn = document.getElementById('btn-restart-agy');
+      const restoreBtns = () => {
+        isRelaunchingAgy = false;
+        if (bannerBtn) { bannerBtn.disabled = false; bannerBtn.textContent = '🚀 一键重启接入独立通道'; }
+        if (actionBtn) { actionBtn.disabled = false; actionBtn.textContent = '🔁 重启反重力'; }
+      };
+      if (bannerBtn) { bannerBtn.disabled = true; bannerBtn.textContent = '⏳ 正在重启接入 17897...'; }
+      if (actionBtn) { actionBtn.disabled = true; actionBtn.textContent = '⏳ 正在重启反重力...'; }
       try {
         await apiCall('/api/relaunch-agy', 'POST', {});
         showToast('已触发独立宿主重启 Antigravity，约 3 秒后自动重新拉起...');
-        setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = '🚀 一键重启接入独立通道'; } }, 8000);
+        setTimeout(restoreBtns, 8000);
       } catch (e) {
-        if (btn) { btn.disabled = false; btn.textContent = '🚀 一键重启接入独立通道'; }
+        restoreBtns();
         showToast('重启失败: ' + e.message);
       }
     }

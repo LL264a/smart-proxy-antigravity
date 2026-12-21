@@ -47,6 +47,7 @@ namespace SmartProxyTray
         private readonly ToolStripMenuItem _miDetail;
         private readonly ToolStripMenuItem _miOpenConsole;
         private readonly ToolStripMenuItem _miLaunchAgy;
+        private readonly ToolStripMenuItem _miRestartAgy;
         private readonly ToolStripMenuItem _miAutoSwitch;
         private readonly ToolStripMenuItem _miCfOpt;
         private readonly ToolStripMenuItem _miRepairLnk;
@@ -92,6 +93,7 @@ namespace SmartProxyTray
             _miOpenConsole.Font = _fontBold;
 
             _miLaunchAgy = new ToolStripMenuItem("🚀 启动 Antigravity (独立通道)", null, OnLaunchAgy);
+            _miRestartAgy = new ToolStripMenuItem("🔁 重启 Antigravity (独立通道)", null, OnRestartAgy);
             _miAutoSwitch = new ToolStripMenuItem("⚡ 立即智能选优", null, OnAutoSwitch);
             _miCfOpt = new ToolStripMenuItem("🎯 立即优选动态 CF IP", null, OnCfOptimize);
             _miRepairLnk = new ToolStripMenuItem("🔗 一键修复快捷方式", null, OnRepairShortcuts);
@@ -104,6 +106,7 @@ namespace SmartProxyTray
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_miOpenConsole);
             _menu.Items.Add(_miLaunchAgy);
+            _menu.Items.Add(_miRestartAgy);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_miAutoSwitch);
             _menu.Items.Add(_miCfOpt);
@@ -349,6 +352,7 @@ namespace SmartProxyTray
                     _miDetail.Text = detailLine;
                     _miLaunchAgy.Text = agyDetached ? "⚠️ 重启 Antigravity 接入独立通道 (检测到脱轨!)" : "🚀 启动 Antigravity (独立通道)";
                     _miLaunchAgy.Font = agyDetached ? _fontBold : _fontNormal;
+                    _miRestartAgy.Visible = !agyDetached;
                     _miCfOpt.Visible = hasCfScript;
                     _miSyncCv.Visible = cvInstalled;
                     _miSyncCv.Text = cvSynced ? "🛡️ 重同步 Clash Verge 防冲突" : "⚠️ 一键同步 Clash Verge 防冲突";
@@ -380,11 +384,21 @@ namespace SmartProxyTray
 
         private void OnLaunchAgy(object sender, EventArgs e)
         {
-            bool needRelaunch = _lastAgyDetached;
+            LaunchOrRestartAgy(_lastAgyDetached);
+        }
+
+        private void OnRestartAgy(object sender, EventArgs e)
+        {
+            _tray.ShowBalloonTip(2000, "Smart Proxy", "正在通过 17897 独立通道重启 Antigravity...", ToolTipIcon.Info);
+            LaunchOrRestartAgy(true);
+        }
+
+        private void LaunchOrRestartAgy(bool forceRelaunch)
+        {
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 RunHiddenAndWait("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + Path.Combine(_baseDir, "auto-switch.ps1") + "\" -RepairShortcutsOnly");
-                string vbsArgs = "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"" + (needRelaunch ? " /relaunch" : "");
+                string vbsArgs = "\"" + Path.Combine(_baseDir, "3-启动Antigravity(独立通道).vbs") + "\"" + (forceRelaunch ? " /relaunch" : "");
                 RunHidden("wscript.exe", vbsArgs);
                 Thread.Sleep(3500);
                 TriggerPoll();
