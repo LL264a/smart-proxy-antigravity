@@ -22,6 +22,7 @@ Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyCon
 Write-Host "[2/4] 移除开机自启（计划任务与用户启动文件夹快捷方式）..."
 & schtasks.exe /Delete /TN "ClashGoogle-AutoSwitch" /F 2>$null | Out-Null
 & schtasks.exe /Delete /TN "ClashGoogle-CFOptimize" /F 2>$null | Out-Null
+& schtasks.exe /Delete /TN "ClashGoogle-Tun" /F 2>$null | Out-Null
 $startLnk = Join-Path ([Environment]::GetFolderPath('Startup')) "SmartProxy-AutoStart.lnk"
 if (Test-Path $startLnk) { Remove-Item -Path $startLnk -Force -ErrorAction SilentlyContinue }
 

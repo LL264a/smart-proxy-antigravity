@@ -465,6 +465,7 @@
         <button id="btn-check-update" class="btn" onclick="doCheckUpdate(true)">🔄 检查更新</button>
         <button id="btn-check-core-update" class="btn" onclick="doCheckCoreUpdate(true)">🧩 检查内核更新</button>
         <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
+        <button id="btn-tun" class="btn" onclick="toggleTun()">🌐 Google 虚拟网卡</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
@@ -936,6 +937,14 @@
           ? `<span class="check-chip ok">✅ 17897已挂载</span>`
           : `<span class="check-chip">ℹ️ 反重力未打开</span>`;
       const isOnDemand = (st.lifecycle || 'on-demand') === 'on-demand';
+      const tun = st.tun || {};
+      const tunChip = tun.externalTun
+        ? `<span class="check-chip warn" title="检测到外部虚拟网卡，请勿同时开启双 TUN">⚠️ 外部网卡(${escapeHtml(tun.externalTun)})</span>`
+        : tun.adapterUp
+          ? `<span class="check-chip ok" title="仅代理 Google/YouTube/Gemini/Antigravity，其余流量直连">🌐 Google网卡已启用</span>`
+          : tun.configured
+            ? `<span class="check-chip warn">⚠️ Google网卡待拉起</span>`
+            : `<span class="check-chip">🌐 纯进程隔离</span>`;
       const lifeChip = isOnDemand
         ? `<span class="check-chip ok">🚀 仅随反重力启停(不开机自启)</span>`
         : `<span class="check-chip">📌 开机常驻后台</span>`;
@@ -949,6 +958,7 @@
         <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
         ${coreChip}
         ${lifeChip}
+        ${tunChip}
         <span class="check-chip ${sys.taskRegistered ? 'ok' : 'warn'}">${sys.taskRegistered ? '✅' : '⚠️'} 切网自愈触发器</span>
         ${agyChip}
         ${wdChip}
@@ -961,6 +971,16 @@
         lifeBtn.title = isOnDemand
           ? '当前不开机自启，仅随 Antigravity 启动并在退出 60 秒后自动关闭后台'
           : '当前开机自启并全天候后台运行，点击可改为仅随 Antigravity 按需启停';
+      }
+
+      const tunBtn = document.getElementById('btn-tun');
+      if (tunBtn) {
+        const tunOn = Boolean(tun.configured);
+        tunBtn.textContent = tunOn ? '🌐 关闭 Google 虚拟网卡' : '🌐 开启 Google 虚拟网卡';
+        tunBtn.className = 'btn ' + (tun.adapterUp ? 'btn-primary' : (tun.externalTun ? 'btn-warn' : ''));
+        tunBtn.title = tunOn
+          ? '当前已启用 Google/YouTube 专属 TUN（SmartProxy-Google），其他流量全部直连'
+          : '仅代理 Google/YouTube 与 Gemini/Antigravity 桌面端，其余流量直接放过（首次需一次 UAC 授权）';
       }
 
       const cvBtn = document.getElementById('btn-cv-sync');
@@ -1086,9 +1106,10 @@
           <div class="diag-row"><span>3. 独立浏览器控制台 (19091)</span><span>${d.consoleUp ? '✅ 在线 ' + d.consoleUrl : '⚠️ 未监听'}</span></div>
           <div class="diag-row"><span>4. 后台计划任务</span><span>AutoSwitch:${d.taskAutoSwitch ? '✅' : '⚠️'} · CFOptimize:${d.taskCfOptimize ? '✅' : '—'}</span></div>
           <div class="diag-row"><span>5. Clash Verge 防冲突</span><span>${cvTxt}</span></div>
-          <div class="diag-row"><span>6. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
-          <div class="diag-row"><span>7. Mihomo 内核版本</span><span>${escapeHtml(d.coreVersion || '未知')}</span></div>
-          <div class="diag-row"><span>8. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
+          <div class="diag-row"><span>6. Google 专属虚拟网卡 (TUN)</span><span>${d.tun?.adapterUp ? '✅ 已上线 (' + escapeHtml(d.tun.deviceName || 'SmartProxy-Google') + ')' : (d.tun?.externalTun ? '⚠️ 外部网卡冲突: ' + escapeHtml(d.tun.externalTun) : (d.tun?.configured ? '⚠️ 已开启但未上线' : '未启用（纯进程隔离）'))}</span></div>
+          <div class="diag-row"><span>7. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
+          <div class="diag-row"><span>8. Mihomo 内核版本</span><span>${escapeHtml(d.coreVersion || '未知')}</span></div>
+          <div class="diag-row"><span>9. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
         `;
         showToast(d.google?.ok ? '通道全面体检完成：状态健康' : '体检完成：发现需关注项，请看明细');
       } catch (e) {
@@ -1284,6 +1305,35 @@
         isUpdatingCore = false;
         renderCoreUpdateBanner();
         showToast('内核更新失败（已保留/回滚旧版）: ' + e.message);
+      }
+    }
+
+    async function toggleTun() {
+      const tun = lastStatusSnapshot?.tun || {};
+      const next = !Boolean(tun.configured);
+      if (next && tun.externalTun) {
+        showToast('检测到外部虚拟网卡 [' + tun.externalTun + '] 正在运行，请先关闭 Clash Verge TUN 再启用');
+        return;
+      }
+      if (next) {
+        const msg = tun.taskInstalled
+          ? '将启用 Google/YouTube 专属虚拟网卡 (SmartProxy-Google)：\n• 仅代理 Google / YouTube 与 Gemini、Antigravity 进程\n• 其余所有流量一律直连放过\n• 切换期间会重启一次代理内核（约 3 秒）'
+          : '首次启用 Google/YouTube 专属虚拟网卡 (SmartProxy-Google) 需要一次管理员授权 (UAC)，用于创建最高权限计划任务（以后开机/切换不再弹窗）：\n• 仅代理 Google / YouTube 与 Gemini、Antigravity 进程\n• 其余所有流量一律直连放过';
+        const ok = await spConfirm('开启 Google 专属虚拟网卡 (TUN)', msg, '🌐 立即启用');
+        if (!ok) return;
+      }
+      const btn = document.getElementById('btn-tun');
+      if (btn) { btn.disabled = true; btn.textContent = next ? '⏳ 正在启用网卡...' : '⏳ 正在关闭网卡...'; }
+      try {
+        const res = await apiCall('/api/tun', 'POST', { enabled: next });
+        render(res);
+        showToast(next
+          ? '已开启 Google 专属虚拟网卡 (SmartProxy-Google)，Gemini 桌面端现在可以直接联网！'
+          : '已关闭 Google 专属虚拟网卡，恢复纯进程隔离模式 (127.0.0.1:17897)');
+      } catch (e) {
+        showToast((next ? '启用' : '关闭') + '虚拟网卡失败: ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 

@@ -282,7 +282,7 @@ rules:
             $gw = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
                 Where-Object {
                     $_.IPv4DefaultGateway -ne $null -and
-                    $_.InterfaceAlias -notmatch "Meta|Wintun|Clash|VMware|Loopback" -and
+                    $_.InterfaceAlias -notmatch "Meta|Wintun|Clash|SmartProxy|VMware|Loopback" -and
                     $_.IPv4Address.IPAddress -notlike "169.254.*"
                 } | Select-Object -First 1
             if ($gw) {
@@ -373,10 +373,25 @@ rules:
     }
 
     function Restart-MihomoClean {
-        Stop-Process -Name "mihomo-google" -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 400
-        Start-Process -FilePath (Join-Path $baseDir "mihomo-google.exe") -ArgumentList @("-d", $baseDir) -WindowStyle Hidden
-        return (Wait-MihomoReady 12)
+        $useTunTask = $false
+        $modeFile = Join-Path $baseDir "mode.json"
+        if (Test-Path $modeFile) {
+            try {
+                $mObj = Get-Content $modeFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($mObj -and $mObj.tunMode -eq $true) {
+                    & schtasks.exe /Query /TN ClashGoogle-Tun 2>$null | Out-Null
+                    if ($LASTEXITCODE -eq 0) { $useTunTask = $true }
+                }
+            } catch {}
+        }
+        if ($useTunTask) {
+            & schtasks.exe /Run /TN ClashGoogle-Tun 2>$null | Out-Null
+        } else {
+            Stop-Process -Name "mihomo-google" -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 400
+            Start-Process -FilePath (Join-Path $baseDir "mihomo-google.exe") -ArgumentList @("-d", $baseDir) -WindowStyle Hidden
+        }
+        return (Wait-MihomoReady 14)
     }
 
     function Ensure-MihomoHealthy($onNetChange = $false) {
