@@ -976,11 +976,11 @@
       const tunBtn = document.getElementById('btn-tun');
       if (tunBtn) {
         const tunOn = Boolean(tun.configured);
-        tunBtn.textContent = tunOn ? '🌐 关闭 Google 虚拟网卡' : '🌐 开启 Google 虚拟网卡';
+        tunBtn.textContent = tunOn ? '🌐 关闭 Google 虚拟网卡' : '🌐 开启虚拟网卡 (默认关)';
         tunBtn.className = 'btn ' + (tun.adapterUp ? 'btn-primary' : (tun.externalTun ? 'btn-warn' : ''));
         tunBtn.title = tunOn
           ? '当前已启用 Google/YouTube 专属 TUN（SmartProxy-Google），其他流量全部直连'
-          : '仅代理 Google/YouTube 与 Gemini/Antigravity 桌面端，其余流量直接放过（首次需一次 UAC 授权）';
+          : '可选功能（默认关闭）：启用后仅代理 Google/YouTube 与 Gemini/Antigravity，其余流量直接放过（首次需一次 UAC 授权）';
       }
 
       const cvBtn = document.getElementById('btn-cv-sync');

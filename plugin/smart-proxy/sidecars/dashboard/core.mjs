@@ -1764,8 +1764,14 @@ let tunStatusCache = { ts: 0, data: null };
 export async function getTunStatus(force = false) {
   const configured = Boolean(getModeState().tunMode);
   const geositePresent = existsSync(join(BASE_DIR, 'geosite.dat'));
-  if (!force && tunStatusCache.data && Date.now() - tunStatusCache.ts < 8000) {
+  const ttl = configured ? 8000 : 60000;
+  if (!force && tunStatusCache.data && Date.now() - tunStatusCache.ts < ttl) {
     return { ...tunStatusCache.data, configured, geositePresent };
+  }
+  if (!force && !configured) {
+    const fast = { configured: false, adapterUp: false, externalTun: '', taskInstalled: Boolean(tunStatusCache.data?.taskInstalled), geositePresent, deviceName: TUN_DEVICE_NAME };
+    tunStatusCache = { ts: Date.now(), data: fast };
+    return fast;
   }
   let adapterUp = false;
   let externalTun = '';
