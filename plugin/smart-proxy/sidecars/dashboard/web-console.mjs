@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getApiRoutes, probeAll, startLifecycleMonitor, startWatchdog, WEB_CONSOLE_PORT } from './core.mjs';
+import { generateGeminiPacScript, getApiRoutes, probeAll, startLifecycleMonitor, startWatchdog, syncGeminiPacOnStartup, WEB_CONSOLE_PORT } from './core.mjs';
 
 process.env.__SP_IS_WEB_CONSOLE = '1';
 
@@ -64,6 +64,17 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  if ((method === 'GET' || method === 'HEAD') && pathname === '/gemini.pac') {
+    const pac = generateGeminiPacScript();
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ns-proxy-autoconfig; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Length': Buffer.byteLength(pac, 'utf-8'),
+    });
+    res.end(method === 'HEAD' ? undefined : pac);
+    return;
+  }
+
   const handler = routeMap.get(`${method} ${pathname}`);
   if (!handler) {
     res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -91,6 +102,7 @@ server.on('error', (err) => {
 });
 
 server.listen(WEB_CONSOLE_PORT, '127.0.0.1', () => {
+  syncGeminiPacOnStartup().catch(() => {});
   probeAll(false).catch(() => {});
   startWatchdog();
   startLifecycleMonitor();

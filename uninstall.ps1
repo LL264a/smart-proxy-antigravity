@@ -11,6 +11,16 @@ if (-not $targetDir) {
 }
 
 Write-Host "[1/4] 停止独立代理内核、控制台与任务栏托盘图标..."
+$regInet = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+try {
+    $pacProp = Get-ItemProperty -Path $regInet -Name AutoConfigURL -ErrorAction SilentlyContinue
+    if ($pacProp -and ([string]$pacProp.AutoConfigURL) -like "http://127.0.0.1:19091/gemini.pac*") {
+        Remove-ItemProperty -Path $regInet -Name AutoConfigURL -ErrorAction SilentlyContinue
+        Add-Type -MemberDefinition '[DllImport("wininet.dll", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);' -Name WinInetUn -Namespace SpPac -ErrorAction SilentlyContinue | Out-Null
+        [SpPac.WinInetUn]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
+        [SpPac.WinInetUn]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+    }
+} catch {}
 Stop-Process -Name "mihomo-google" -Force -ErrorAction SilentlyContinue
 Stop-Process -Name "smart-proxy-tray" -Force -ErrorAction SilentlyContinue
 Get-NetTCPConnection -LocalPort 19091 -State Listen -ErrorAction SilentlyContinue |

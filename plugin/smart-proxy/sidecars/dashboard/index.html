@@ -315,7 +315,7 @@
     <div class="topbar">
       <div class="title-group">
         <span>🛡️ 独立代理通道</span>
-        <span id="ver-badge" class="ver-badge">v2.1.3</span>
+        <span id="ver-badge" class="ver-badge">v2.1.4</span>
         <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
         <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
       </div>
@@ -466,6 +466,7 @@
         <button id="btn-check-core-update" class="btn" onclick="doCheckCoreUpdate(true)">🧩 检查内核更新</button>
         <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
         <button id="btn-tun" class="btn" onclick="toggleTun()">🌐 Google 虚拟网卡</button>
+        <button id="btn-gemini-pac" class="btn" onclick="toggleGeminiPac()" title="通过 Windows 本地 PAC 仅将 Gemini / Google 必要域名分流至 17897（其余全直连，与 Clash Verge TUN 无冲突）">✨ 开启哈基米 PAC 分流</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
@@ -954,6 +955,15 @@
       const detachBanner = document.getElementById('detach-banner');
       if (detachBanner) detachBanner.classList.toggle('hidden', !sys.agyDetached);
 
+      const gp = st.geminiPac || {};
+      const gpChip = gp.active
+        ? `<span class="check-chip ok" title="仅 Gemini / Google 域名走 17897，其余全直连（停止独立代理时自动清理）">✨ 哈基米PAC分流已开启</span>`
+        : gp.conflictOtherPac
+          ? `<span class="check-chip warn" title="系统已存在其他 PAC: ${escapeHtml(gp.conflictOtherPac)}">⚠️ 检测到其他系统PAC</span>`
+          : gp.configured
+            ? `<span class="check-chip warn">⚠️ 哈基米PAC待激活</span>`
+            : '';
+
       document.getElementById('sys-checks').innerHTML = `
         <span class="check-chip ${sys.installed ? 'ok' : 'warn'}">${sys.installed ? '✅' : '⚠️'} 独立内核</span>
         ${coreChip}
@@ -963,7 +973,18 @@
         ${agyChip}
         ${wdChip}
         ${cvChip}
+        ${gpChip}
       `;
+
+      const gpBtn = document.getElementById('btn-gemini-pac');
+      if (gpBtn) {
+        const pacOn = Boolean(gp.active || gp.configured);
+        gpBtn.className = 'btn ' + (gp.active ? 'btn-auto-on' : '');
+        gpBtn.textContent = pacOn ? '✨ 关闭哈基米 PAC 分流' : '✨ 开启哈基米 PAC 分流';
+        gpBtn.title = gp.active
+          ? '已开启：仅 Gemini/Google 必要域名走 17897（其余全直连），点击可关闭并恢复系统设置'
+          : '开启后无需开 Clash Verge，Gemini 桌面端(哈基米)也能自动走 17897（停止独立代理自动清理）';
+      }
 
       const lifeBtn = document.getElementById('btn-lifecycle');
       if (lifeBtn) {
@@ -1107,9 +1128,10 @@
           <div class="diag-row"><span>4. 后台计划任务</span><span>AutoSwitch:${d.taskAutoSwitch ? '✅' : '⚠️'} · CFOptimize:${d.taskCfOptimize ? '✅' : '—'}</span></div>
           <div class="diag-row"><span>5. Clash Verge 防冲突</span><span>${cvTxt}</span></div>
           <div class="diag-row"><span>6. Google 专属虚拟网卡 (TUN)</span><span>${d.tun?.adapterUp ? '✅ 已上线 (' + escapeHtml(d.tun.deviceName || 'SmartProxy-Google') + ')' : (d.tun?.externalTun ? '⚠️ 外部网卡冲突: ' + escapeHtml(d.tun.externalTun) : (d.tun?.configured ? '⚠️ 已开启但未上线' : '未启用（纯进程隔离）'))}</span></div>
-          <div class="diag-row"><span>7. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
-          <div class="diag-row"><span>8. Mihomo 内核版本</span><span>${escapeHtml(d.coreVersion || '未知')}</span></div>
-          <div class="diag-row"><span>9. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
+          <div class="diag-row"><span>7. 哈基米 / Google 本地 PAC</span><span>${d.geminiPac?.active ? '✅ 已生效 (' + escapeHtml(d.geminiPac.pacUrl || '') + ')' : (d.geminiPac?.conflictOtherPac ? '⚠️ 已存在其他 PAC' : '未开启（可在下方一键开启）')}</span></div>
+          <div class="diag-row"><span>8. 任务栏状态小地球</span><span>${d.trayUp ? '✅ 在线运行中' : '⚠️ 未启动（点一键安装/修复）'}</span></div>
+          <div class="diag-row"><span>9. Mihomo 内核版本</span><span>${escapeHtml(d.coreVersion || '未知')}</span></div>
+          <div class="diag-row"><span>10. 后端安装目录</span><span>${escapeHtml(d.baseDir)}</span></div>
         `;
         showToast(d.google?.ok ? '通道全面体检完成：状态健康' : '体检完成：发现需关注项，请看明细');
       } catch (e) {
@@ -1332,6 +1354,24 @@
           : '已关闭 Google 专属虚拟网卡，恢复纯进程隔离模式 (127.0.0.1:17897)');
       } catch (e) {
         showToast((next ? '启用' : '关闭') + '虚拟网卡失败: ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleGeminiPac() {
+      const gp = lastStatusSnapshot?.geminiPac || {};
+      const next = !Boolean(gp.active || gp.configured);
+      const btn = document.getElementById('btn-gemini-pac');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiCall('/api/gemini-pac', 'POST', { enabled: next });
+        render(res);
+        showToast(next
+          ? '已开启哈基米 / Google 本地 PAC 分流（仅 Google 域名走 17897，其余全直连）'
+          : '已关闭本地 PAC 分流并恢复 Windows 自动代理设置');
+      } catch (e) {
+        showToast('切换哈基米 PAC 分流失败: ' + e.message);
       } finally {
         if (btn) btn.disabled = false;
       }
