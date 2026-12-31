@@ -315,7 +315,7 @@
     <div class="topbar">
       <div class="title-group">
         <span>🛡️ 独立代理通道</span>
-        <span id="ver-badge" class="ver-badge">v2.1.4</span>
+        <span id="ver-badge" class="ver-badge">v2.1.5</span>
         <span style="font-size:11.5px;font-weight:600;color:var(--sp-muted)">127.0.0.1:17897</span>
         <span id="standalone-tag" class="ver-badge hidden" style="background:var(--green-bg);color:var(--green)">独立浏览器控制台</span>
       </div>
@@ -466,7 +466,8 @@
         <button id="btn-check-core-update" class="btn" onclick="doCheckCoreUpdate(true)">🧩 检查内核更新</button>
         <button id="btn-lifecycle" class="btn" onclick="toggleLifecycle()">🚀 仅随反重力启停</button>
         <button id="btn-tun" class="btn" onclick="toggleTun()">🌐 Google 虚拟网卡</button>
-        <button id="btn-gemini-pac" class="btn" onclick="toggleGeminiPac()" title="通过 Windows 本地 PAC 仅将 Gemini / Google 必要域名分流至 17897（其余全直连，与 Clash Verge TUN 无冲突）">✨ 开启哈基米 PAC 分流</button>
+        <button id="btn-gemini-pac" class="btn" onclick="toggleGeminiPac()" title="通过 Windows 本地 PAC 仅将 Gemini / Google 必要域名分流至 17897（其余自动联动 Clash 系统代理或直连，5 秒自动防清空自愈）">✨ 开启哈基米 PAC 分流</button>
+        <button id="btn-launch-gemini" class="btn hidden" onclick="doLaunchGemini()" title="刷新本地 PAC 分流并通过 17897 独立通道启动或重启 Gemini 桌面端（哈基米）">💎 启动哈基米</button>
         <button id="btn-repair-lnk" class="btn" onclick="doRepairShortcuts()">🔗 修复快捷方式</button>
         <button id="btn-cv-sync" class="btn hidden" onclick="doSyncClashVerge()">⚡ 同步 Clash Verge 防冲突</button>
         <button class="btn" onclick="svc('install')">⚙️ 一键安装/修复</button>
@@ -506,6 +507,7 @@
     let latestCoreUpdateInfo = null;
     let dismissedCoreUpdateVer = '';
     let isUpdatingCore = false;
+    let isLaunchingGemini = false;
     const AUTO_PROBE_MS = 30000;
     let autoProbeEnabled = localStorage.getItem('sp_auto_probe') !== '0';
     let autoProbeTimer = null;
@@ -957,7 +959,7 @@
 
       const gp = st.geminiPac || {};
       const gpChip = gp.active
-        ? `<span class="check-chip ok" title="仅 Gemini / Google 域名走 17897，其余全直连（停止独立代理时自动清理）">✨ 哈基米PAC分流已开启</span>`
+        ? `<span class="check-chip ok" title="仅 Gemini / Google 域名走 17897${gp.fallbackProxy ? '，其余非局域网自动转交 ' + escapeHtml(gp.fallbackProxy) : '，其余全直连'}（5秒防清空自愈）">✨ 哈基米PAC已开启${gp.fallbackProxy ? ' (联动' + escapeHtml(gp.fallbackProxy.split(':').pop()) + ')' : ''}</span>`
         : gp.conflictOtherPac
           ? `<span class="check-chip warn" title="系统已存在其他 PAC: ${escapeHtml(gp.conflictOtherPac)}">⚠️ 检测到其他系统PAC</span>`
           : gp.configured
@@ -982,8 +984,20 @@
         gpBtn.className = 'btn ' + (gp.active ? 'btn-auto-on' : '');
         gpBtn.textContent = pacOn ? '✨ 关闭哈基米 PAC 分流' : '✨ 开启哈基米 PAC 分流';
         gpBtn.title = gp.active
-          ? '已开启：仅 Gemini/Google 必要域名走 17897（其余全直连），点击可关闭并恢复系统设置'
-          : '开启后无需开 Clash Verge，Gemini 桌面端(哈基米)也能自动走 17897（停止独立代理自动清理）';
+          ? `已开启（5秒自愈防清空）：Gemini/Google 走 17897${gp.fallbackProxy ? '，其余联动 ' + gp.fallbackProxy : '，其余全直连'}；点击可关闭`
+          : '开启后无需开 Clash Verge，Gemini 桌面端(哈基米)也能自动走 17897（关 Clash 后 5 秒自动自愈）';
+      }
+
+      const gem = st.geminiDesktop || {};
+      const gemBtn = document.getElementById('btn-launch-gemini');
+      if (gemBtn) {
+        gemBtn.classList.toggle('hidden', !gem.installed);
+        if (!isLaunchingGemini) {
+          gemBtn.textContent = gem.running ? '💎 刷新并重启哈基米' : '💎 启动哈基米';
+          gemBtn.title = gem.running
+            ? '立即刷新本地 PAC 分流并重启 Gemini 桌面端（解决关 Clash 后提示不支持地区等问题）'
+            : '立即刷新本地 PAC 分流并启动 Gemini 桌面端（哈基米）';
+        }
       }
 
       const lifeBtn = document.getElementById('btn-lifecycle');
@@ -1356,6 +1370,27 @@
         showToast((next ? '启用' : '关闭') + '虚拟网卡失败: ' + e.message);
       } finally {
         if (btn) btn.disabled = false;
+      }
+    }
+
+    async function doLaunchGemini() {
+      if (isLaunchingGemini) return;
+      const running = Boolean(lastStatusSnapshot?.geminiDesktop?.running);
+      const btn = document.getElementById('btn-launch-gemini');
+      isLaunchingGemini = true;
+      if (btn) { btn.disabled = true; btn.textContent = running ? '⏳ 正在刷新并重启...' : '⏳ 正在刷新并启动...'; }
+      try {
+        const res = await apiCall('/api/launch-gemini', 'POST', { restart: true });
+        render(res);
+        showToast(res?.launchResult?.restarted
+          ? '已刷新 PAC 分流并重启哈基米（Gemini 桌面端）'
+          : '已刷新 PAC 分流并启动哈基米（Gemini 桌面端）');
+      } catch (e) {
+        showToast('启动哈基米失败: ' + e.message);
+      } finally {
+        isLaunchingGemini = false;
+        if (btn) btn.disabled = false;
+        if (lastStatusSnapshot) render(lastStatusSnapshot);
       }
     }
 

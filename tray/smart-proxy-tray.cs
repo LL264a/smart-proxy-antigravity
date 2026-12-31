@@ -48,6 +48,7 @@ namespace SmartProxyTray
         private readonly ToolStripMenuItem _miOpenConsole;
         private readonly ToolStripMenuItem _miLaunchAgy;
         private readonly ToolStripMenuItem _miRestartAgy;
+        private readonly ToolStripMenuItem _miLaunchGemini;
         private readonly ToolStripMenuItem _miAutoSwitch;
         private readonly ToolStripMenuItem _miCfOpt;
         private readonly ToolStripMenuItem _miRepairLnk;
@@ -94,6 +95,8 @@ namespace SmartProxyTray
 
             _miLaunchAgy = new ToolStripMenuItem("🚀 启动 Antigravity (独立通道)", null, OnLaunchAgy);
             _miRestartAgy = new ToolStripMenuItem("🔁 重启 Antigravity (独立通道)", null, OnRestartAgy);
+            _miLaunchGemini = new ToolStripMenuItem("💎 刷新 PAC 并启动/重启哈基米", null, OnLaunchGemini);
+            _miLaunchGemini.Visible = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Gemini", "Gemini.exe"));
             _miAutoSwitch = new ToolStripMenuItem("⚡ 立即智能选优", null, OnAutoSwitch);
             _miCfOpt = new ToolStripMenuItem("🎯 立即优选动态 CF IP", null, OnCfOptimize);
             _miRepairLnk = new ToolStripMenuItem("🔗 一键修复快捷方式", null, OnRepairShortcuts);
@@ -107,6 +110,7 @@ namespace SmartProxyTray
             _menu.Items.Add(_miOpenConsole);
             _menu.Items.Add(_miLaunchAgy);
             _menu.Items.Add(_miRestartAgy);
+            _menu.Items.Add(_miLaunchGemini);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_miAutoSwitch);
             _menu.Items.Add(_miCfOpt);
@@ -353,6 +357,7 @@ namespace SmartProxyTray
                     _miLaunchAgy.Text = agyDetached ? "⚠️ 重启 Antigravity 接入独立通道 (检测到脱轨!)" : "🚀 启动 Antigravity (独立通道)";
                     _miLaunchAgy.Font = agyDetached ? _fontBold : _fontNormal;
                     _miRestartAgy.Visible = !agyDetached;
+                    _miLaunchGemini.Visible = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Google", "Gemini", "Gemini.exe"));
                     _miCfOpt.Visible = hasCfScript;
                     _miSyncCv.Visible = cvInstalled;
                     _miSyncCv.Text = cvSynced ? "🛡️ 重同步 Clash Verge 防冲突" : "⚠️ 一键同步 Clash Verge 防冲突";
@@ -391,6 +396,23 @@ namespace SmartProxyTray
         {
             _tray.ShowBalloonTip(2000, "Smart Proxy", "正在通过 17897 独立通道重启 Antigravity...", ToolTipIcon.Info);
             LaunchOrRestartAgy(true);
+        }
+
+        private void OnLaunchGemini(object sender, EventArgs e)
+        {
+            _tray.ShowBalloonTip(2200, "Smart Proxy", "正在刷新本地 PAC 并启动/重启哈基米 (Gemini)...", ToolTipIcon.Info);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                bool up = false;
+                try { HttpRequestText("http://127.0.0.1:19091/api/status", "GET", null, 800); up = true; } catch { }
+                if (!up)
+                {
+                    RunHidden("wscript.exe", "\"" + Path.Combine(_baseDir, "1-启动独立代理后台.vbs") + "\"");
+                    Thread.Sleep(1500);
+                }
+                try { HttpRequestText("http://127.0.0.1:19091/api/launch-gemini", "POST", "{\"restart\":true}", 15000); } catch { }
+                TriggerPoll();
+            });
         }
 
         private void LaunchOrRestartAgy(bool forceRelaunch)

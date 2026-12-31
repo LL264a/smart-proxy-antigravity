@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "v2.1.4",
+    [string]$Version = "v2.1.5",
     [string]$MihomoPath = "",
     [string]$MmdbPath = "",
     [string]$NodeExePath = ""
